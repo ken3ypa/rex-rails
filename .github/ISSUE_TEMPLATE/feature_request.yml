@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an improvement or new Rails workflow for rex-rails
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Workflow / problem
+      description: What Rails workflow (e.g., RubyMine/VS Code feature or agent workflow) are you trying to streamline in Rex?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the Command Palette action, picker items, or configuration you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Any examples, edge cases (multi-DB, Packwerk, worktrees, etc.), or alternatives considered.

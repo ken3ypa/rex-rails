@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a bug or unexpected behavior in rex-rails
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a Rails repo in Rex
+        2. Trigger `Rails: Schema Inspector…`
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Sample schema / file / config snippet (optional)
+      description: If this is a `schema.rb` or `structure.sql` parsing issue, a minimal anonymized snippet helps a lot.
+      render: text
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      placeholder: |
+        - OS: macOS ...
+        - Rex version: ...
+        - Rails version: ...
+        - Schema format: schema.rb / structure.sql (MySQL / PostgreSQL)
+        - Install method: Amber / lazy.rex / manual
+    validations:
+      required: true

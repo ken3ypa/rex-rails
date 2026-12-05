@@ -10,7 +10,14 @@
 [![Lua 5.1](https://img.shields.io/badge/Lua-5.1-2C2D72?style=for-the-badge&logo=lua&logoColor=white)](https://www.superlogical.com/rex/docs/reference/lua)
 [![License: MIT](https://img.shields.io/github/license/ken3ypa/rex-rails?style=for-the-badge)](LICENSE)
 
-<br /><br />
+<p>
+  <a href="#why-rex-rails">Why</a> ·
+  <a href="#workflow-at-a-glance">Workflow</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#development--testing">Development</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
 <img src="assets/demo.gif" alt="rex-rails workflow demo: Schema Inspector with bidirectional FK jump and Markdown copy, Jump to Related, and Related RSpec Split" width="900" />
 
@@ -232,6 +239,13 @@ Every action registers under the **`Rails`** category with search keywords, so y
 # Optionally benchmark against your own local Rails repos (colon-separated):
 REX_RAILS_TEST_PROJECTS="/path/to/app1:/path/to/app2" ./tests/run.sh
 ```
+
+An agent skill for automated installation and troubleshooting is bundled at [`skills/rex-rails/SKILL.md`](skills/rex-rails/SKILL.md).
+
+## Contributing & Security
+
+- Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+- To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
 ## License
 
