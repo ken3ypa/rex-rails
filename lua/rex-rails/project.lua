@@ -50,18 +50,32 @@ function M.find_rails_root(start_dir)
 end
 
 ---Resolve the current pane's working directory and enclosing Rails project root.
----@param block_id? string
+---Uses `process` (OS-level foreground/child cwd) first, falling back to OSC 7 `pwd`.
 ---@return string? rails_root
 ---@return string? cwd
 ---@return string? err
-function M.current_rails_root(block_id)
-  local args = block_id and { block_id = block_id } or {}
-  local res, err = rex.block.call(TERMINAL, "pwd", args)
-  if err or not res then
-    return nil, nil, "Could not read pane working directory: " .. tostring(err)
+function M.current_rails_root()
+  local cwd = nil
+
+  local proc, _ = rex.block.call(TERMINAL, "process", {})
+  if type(proc) == "table" then
+    if type(proc.foreground) == "table" and type(proc.foreground.cwd) == "string" and proc.foreground.cwd ~= "" then
+      cwd = proc.foreground.cwd
+    elseif type(proc.child) == "table" and type(proc.child.cwd) == "string" and proc.child.cwd ~= "" then
+      cwd = proc.child.cwd
+    end
   end
-  local raw = type(res) == "table" and (res.pwd or res.path) or res
-  local cwd = M.normalize_pwd(raw)
+
+  if not cwd then
+    local res, err = rex.block.call(TERMINAL, "pwd", {})
+    if res then
+      local raw = type(res) == "table" and (res.pwd or res.path) or res
+      cwd = M.normalize_pwd(raw)
+    elseif err then
+      return nil, nil, "Could not read pane working directory: " .. tostring(err)
+    end
+  end
+
   if not cwd then
     return nil, nil, "Pane has no reported working directory."
   end

@@ -441,30 +441,45 @@ function M.setup(opts, _ctx)
   rex.action({
     name = "rails_schema",
     title = "Rails: Schema Inspector…",
+    category = "Rails",
+    description = "Search tables, columns, indexes, and foreign keys in db/schema.rb or db/structure.sql",
+    keywords = "schema schemainspector db table column structure.sql schema.rb rails",
     run = function(ctx) action_schema(ctx, opts) end,
   })
 
   rex.action({
     name = "rails_rspec_related",
     title = "Rails: Run Related RSpec…",
+    category = "Rails",
+    description = "Map changed git files to matching RSpec files and run them in a split pane",
+    keywords = "rspec test spec rails",
     run = function(ctx) action_rspec_related(ctx, opts) end,
   })
 
   rex.action({
     name = "rails_rspec_failed",
     title = "Rails: Rerun Failed RSpec (--only-failures)",
+    category = "Rails",
+    description = "Rerun failed RSpec examples with --only-failures in a split pane",
+    keywords = "rspec failed rerun test rails",
     run = function(ctx) action_rspec_failed(ctx, opts) end,
   })
 
   rex.action({
     name = "rails_gem_source",
     title = "Rails: Open Gem Source…",
+    category = "Rails",
+    description = "Search Gemfile.lock and open a gem's source directory in editor, shell, or leaf",
+    keywords = "gem bundle gemfile source rails",
     run = function(ctx) action_gem_source(ctx, opts) end,
   })
 
   rex.action({
     name = "rails_run",
     title = "Rails: Run Anything…",
+    category = "Rails",
+    description = "Quick launcher for rails console, routes, migrations, rubocop, and bin/dev",
+    keywords = "rails console routes migrate rubocop run",
     run = function(ctx) action_run_anything(ctx, opts) end,
   })
 
