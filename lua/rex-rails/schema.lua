@@ -154,8 +154,15 @@ function M.parse_structure_sql(path)
         end
       else
         -- PostgreSQL standalone CREATE [UNIQUE] INDEX name ON [public.]table ... (cols);
-        local uniq, idx_name, on_tbl, cols_str =
-          line:match("^%s*CREATE%s+(UNIQUE%s+)?INDEX%s+([^%s]+)%s+ON%s+([^%s]+)%s+.-%(([^%)]+)%)")
+        local is_unique = false
+        local idx_name, on_tbl, cols_str =
+          line:match("^%s*CREATE%s+UNIQUE%s+INDEX%s+([^%s]+)%s+ON%s+([^%s]+)%s+.-%(([^%)]+)%)")
+        if idx_name then
+          is_unique = true
+        else
+          idx_name, on_tbl, cols_str =
+            line:match("^%s*CREATE%s+INDEX%s+([^%s]+)%s+ON%s+([^%s]+)%s+.-%(([^%)]+)%)")
+        end
         if idx_name and on_tbl then
           local tname = unquote_sql(on_tbl:match("%.([^%.]+)$") or on_tbl)
           if by_name[tname] then
@@ -166,7 +173,7 @@ function M.parse_structure_sql(path)
             by_name[tname].indexes[#by_name[tname].indexes + 1] = {
               name = unquote_sql(idx_name),
               columns = cols,
-              unique = uniq ~= nil,
+              unique = is_unique,
             }
           end
         end

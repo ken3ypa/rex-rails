@@ -12,6 +12,19 @@ local M = {
   runner = runner,
 }
 
+local MAX_PICK_ITEMS = 2000
+
+local function cap_items(items)
+  if #items <= MAX_PICK_ITEMS then
+    return items
+  end
+  local out = {}
+  for i = 1, MAX_PICK_ITEMS do
+    out[i] = items[i]
+  end
+  return out
+end
+
 local function notify_error(title, msg)
   rex.ui.pick({
     title = title,
@@ -41,10 +54,17 @@ local function inspect_table(ctx, root, tbl, opts)
   local rel_source = tbl.source:sub(#root + 2)
   items[#items + 1] = {
     id = "open_schema",
-    title = string.format("Open %s:%d", rel_source, tbl.line or 1),
+    title = string.format("Open %s:%d (%s)", rel_source, tbl.line or 1, editor_label),
     subtitle = "Jump directly to the table definition in a split pane",
     icon = "document",
-    detail = "source",
+    detail = "editor",
+  }
+  items[#items + 1] = {
+    id = "open_schema_leaf",
+    title = string.format("Preview %s in leaf", rel_source),
+    subtitle = "Open schema file read-only in a leaf pane",
+    icon = "document",
+    detail = "leaf",
   }
   items[#items + 1] = {
     id = "copy_md",
@@ -105,7 +125,7 @@ local function inspect_table(ctx, root, tbl, opts)
   local choice = rex.ui.pick({
     title = title,
     placeholder = "Filter columns, indexes, or pick an action...",
-    items = items,
+    items = cap_items(items),
   })
   if not choice then
     return
@@ -117,6 +137,13 @@ local function inspect_table(ctx, root, tbl, opts)
       file = tbl.source,
       line = tbl.line,
       editor = opts.editor,
+      shell = opts.shell,
+    })
+  elseif choice == "open_schema_leaf" then
+    runner.open_file(ctx, {
+      cwd = root,
+      file = tbl.source,
+      mode = "leaf",
       shell = opts.shell,
     })
   elseif choice == "copy_md" then
@@ -175,7 +202,7 @@ local function action_schema(ctx, opts)
   local picked = rex.ui.pick({
     title = string.format("Rails Schema: %d tables (%s)", #tables, source_base),
     placeholder = "Filter tables by name or comment...",
-    items = items,
+    items = cap_items(items),
   })
   if picked and by_name[picked] then
     inspect_table(ctx, root, by_name[picked], opts)
@@ -312,7 +339,7 @@ local function action_gem_source(ctx, opts)
   local gem_name = rex.ui.pick({
     title = string.format("Rails Gems: %d locked in Gemfile.lock", #list),
     placeholder = "Filter gems...",
-    items = items,
+    items = cap_items(items),
   })
   if not gem_name then
     return
@@ -414,7 +441,7 @@ local function action_run_anything(ctx, opts)
   elseif picked == "rspec_failed" then
     cmd, label = (opts.rspec_cmd or "bundle exec rspec") .. " --only-failures", "rspec --only-failures"
   elseif picked == "rubocop_changed" then
-    cmd = "git status --porcelain -uall | awk '{print $NF}' | grep '\\.rb$' | xargs -r bundle exec rubocop"
+    cmd = "{ git diff --name-only --diff-filter=ACMR HEAD -- '*.rb'; git ls-files --others --exclude-standard -- '*.rb'; } | sort -u | xargs -r bundle exec rubocop"
     label = "rubocop (diff)"
   elseif picked == "bin_dev" then
     cmd, label, keep_open = "bin/dev", "bin/dev", false
