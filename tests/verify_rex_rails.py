@@ -61,10 +61,20 @@ require("rex-rails").setup({
     report = run_check(rex_bin, src)
     assert report["diagnostics"] == [], f"Unexpected diagnostics: {report['diagnostics']}"
     actions = {a["name"] for a in report["actions"]}
-    expected = {"rails_schema", "rails_rspec_related", "rails_rspec_failed", "rails_gem_source", "rails_run"}
+    expected = {
+        "rails_schema",
+        "rails_schema_columns",
+        "rails_rspec_related",
+        "rails_rspec_file",
+        "rails_rspec_failed",
+        "rails_related",
+        "rails_migrations",
+        "rails_gem_source",
+        "rails_run",
+    }
     assert expected.issubset(actions), f"Missing actions: {expected - actions}"
     assert report["bindings"] == 2
-    print("[PASS] all 5 rex-rails actions + keybindings verified via rex config check (0 diagnostics)")
+    print("[PASS] all 9 rex-rails actions + keybindings verified via rex config check (0 diagnostics)")
 
 
 def test_parsers_with_fixtures(rex_bin: str) -> None:
@@ -80,15 +90,24 @@ def test_parsers_with_fixtures(rex_bin: str) -> None:
         )
         (root / "config").mkdir()
         (root / "config/application.rb").write_text("# app\n")
-        (root / "db").mkdir()
+        (root / "db/migrate").mkdir(parents=True)
+        (root / "db/migrate/20260101000000_create_users.rb").write_text(
+            "class CreateUsers < ActiveRecord::Migration[7.1]\n  def change\n    create_table :users do |t|\n    end\n  end\nend\n"
+        )
+        (root / "db/migrate/20260102000000_create_orders.rb").write_text(
+            "class CreateOrders < ActiveRecord::Migration[7.1]\n  def change\n    create_table :orders do |t|\n    end\n  end\nend\n"
+        )
         (root / "db/schema.rb").write_text(
-            'ActiveRecord::Schema[7.1].define(version: 2026_01_01) do\n'
+            'ActiveRecord::Schema[7.1].define(version: 2026_01_01_000000) do\n'
             '  create_table "users", comment: "ユーザー", force: :cascade do |t|\n'
             '    t.string "email", null: false, comment: "メールアドレス"\n'
             '    t.integer "role", default: 0, null: false\n'
             '    t.index ["email"], name: "idx_users_email", unique: true\n'
             '  end\n'
-            '  add_foreign_key "orders", "users", column: "user_id"\n'
+            '  create_table "orders", force: :cascade do |t|\n'
+            '    t.bigint "user_id", null: false\n'
+            '  end\n'
+            '  add_foreign_key "orders", "users"\n'
             'end\n'
         )
         (root / "db/structure.sql").write_text(
@@ -100,61 +119,68 @@ def test_parsers_with_fixtures(rex_bin: str) -> None:
             "  KEY `idx_orders_user_id` (`user_id`),\n"
             "  CONSTRAINT `fk_orders_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)\n"
             ") ENGINE=InnoDB COMMENT='注文';\n"
+            "CREATE TABLE public.invoices (\n"
+            "  id bigint NOT NULL,\n"
+            "  user_id bigint NOT NULL\n"
+            ");\n"
+            "ALTER TABLE ONLY public.invoices\n"
+            "    ADD CONSTRAINT fk_invoices_user FOREIGN KEY (user_id) REFERENCES public.orders(id);\n"
+            "COMMENT ON TABLE public.invoices IS '請求書';\n"
         )
 
         src = preamble() + f"""
 local schema = require("rex-rails.schema")
 local gems = require("rex-rails.gems")
+local migrations = require("rex-rails.migrations")
 local rspec = require("rex-rails.rspec")
 local project = require("rex-rails.project")
 
 local root = {json.dumps(str(root))}
 assert(project.find_rails_root(root .. "/db") == root)
 
--- schema.rb
+-- schema.rb (implicit PK + FK + reverse refs)
 local rb_tables, rb_err = schema.parse_schema_rb(root .. "/db/schema.rb")
-assert(rb_tables and #rb_tables == 1, tostring(rb_err))
-assert(rb_tables[1].name == "users")
-assert(rb_tables[1].comment == "ユーザー")
-assert(#rb_tables[1].columns == 2)
-assert(rb_tables[1].columns[1].nullable == false)
-assert(rb_tables[1].columns[1].comment == "メールアドレス")
-assert(#rb_tables[1].indexes == 1 and rb_tables[1].indexes[1].unique == true)
+assert(rb_tables and #rb_tables == 2, tostring(rb_err))
+local rb_by = {{}}
+for i = 1, #rb_tables do rb_by[rb_tables[i].name] = rb_tables[i] end
+assert(rb_by.users.comment == "ユーザー")
+assert(#rb_by.users.columns == 3)
+assert(rb_by.users.columns[2].nullable == false)
+assert(rb_by.users.columns[2].comment == "メールアドレス")
+assert(#rb_by.users.indexes == 1 and rb_by.users.indexes[1].unique == true)
+assert(#rb_by.users.referenced_by == 1 and rb_by.users.referenced_by[1].from_table == "orders")
 
--- structure.sql (MySQL)
+-- structure.sql (MySQL + Postgres ALTER TABLE & COMMENT ON)
 local sql_tables, sql_err = schema.parse_structure_sql(root .. "/db/structure.sql")
-assert(sql_tables and #sql_tables == 1, tostring(sql_err))
-assert(sql_tables[1].name == "orders")
-assert(sql_tables[1].comment == "注文")
-assert(#sql_tables[1].columns == 3)
-assert(sql_tables[1].columns[2].comment == "ユーザーID")
-assert(#sql_tables[1].indexes == 2)
-assert(#sql_tables[1].foreign_keys == 1 and sql_tables[1].foreign_keys[1].to_table == "users")
+assert(sql_tables and #sql_tables == 2, tostring(sql_err))
+local sql_by = {{}}
+for i = 1, #sql_tables do sql_by[sql_tables[i].name] = sql_tables[i] end
+assert(sql_by.orders.comment == "注文")
+assert(sql_by.invoices.comment == "請求書")
+assert(#sql_by.invoices.foreign_keys == 1 and sql_by.invoices.foreign_keys[1].to_table == "orders")
 
-local md = schema.format_markdown(sql_tables[1])
-assert(md:find("`user_id`", 1, true) and md:find("ユーザーID", 1, true))
+-- migrations zero-boot pending detection
+local migs = migrations.list(root)
+assert(#migs == 2 and migs[1].pending == true and migs[2].pending == false)
 
 -- Gemfile.lock
 local glist, gerr = gems.parse_gemfile_lock(root)
 assert(glist and #glist == 3, tostring(gerr))
-assert(glist[1].name == "activesupport" and glist[2].name == "rails")
 
 -- RSpec mapping
-local c1 = rspec.spec_candidates_for_file("app/models/order.rb")
-assert(c1[1] == "spec/models/order_spec.rb")
 local c2 = rspec.spec_candidates_for_file("app/controllers/api/orders_controller.rb")
 assert(c2[1] == "spec/controllers/api/orders_controller_spec.rb")
 assert(c2[2] == "spec/requests/api/orders_spec.rb")
 """
         report = run_check(rex_bin, src)
         assert report["diagnostics"] == [], f"Unexpected diagnostics: {report['diagnostics']}"
-        print("[PASS] schema.rb, MySQL structure.sql, Gemfile.lock, and RSpec mapping verified")
+        print("[PASS] schema.rb, structure.sql (MySQL & Postgres), migrations, Gemfile.lock, and RSpec mapping verified")
 
 
 def test_real_local_rails_projects(rex_bin: str) -> None:
     env_paths = os.environ.get("REX_RAILS_TEST_PROJECTS", "")
-    real_cases = [(p.strip(), "auto") for p in env_paths.split(":") if p.strip()]
-    for path, kind in real_cases:
+    real_cases = [p.strip() for p in env_paths.split(":") if p.strip()]
+    for path in real_cases:
         if not os.path.isdir(path):
             continue
         src = preamble() + f"""
@@ -166,10 +192,9 @@ local elapsed_ms = math.floor((os.clock() - t0) * 1000)
 assert(tables and #tables > 0, "failed to parse " .. {json.dumps(path)} .. ": " .. tostring(err))
 local glist, gerr = gems.parse_gemfile_lock({json.dumps(path)})
 assert(glist and #glist > 0, "failed to parse Gemfile.lock: " .. tostring(gerr))
--- Smoke check: format first table as Markdown
 local md = schema.format_markdown(tables[1])
 assert(#md > 20)
-io.stderr:write(string.format("  [REAL %s] %d tables, %d gems parsed in %dms (%s)\\n", {json.dumps(kind)}, #tables, #glist, elapsed_ms, src_path))
+io.stderr:write(string.format("  [REAL] %d tables, %d gems parsed in %dms (%s)\\n", #tables, #glist, elapsed_ms, src_path))
 """
         with tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False) as tf:
             tf.write(src)

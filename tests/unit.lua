@@ -2,15 +2,33 @@
 package.path = "./lua/?.lua;./lua/?/init.lua;" .. package.path
 
 local gems = require("rex-rails.gems")
+local migrations = require("rex-rails.migrations")
 local project = require("rex-rails.project")
+local related = require("rex-rails.related")
 local rspec = require("rex-rails.rspec")
+local runner = require("rex-rails.runner")
 local schema = require("rex-rails.schema")
+
+local function ok_exec(cmd)
+  local r = os.execute(cmd)
+  assert(r == 0 or r == true, "command failed: " .. cmd)
+end
 
 -- Helper to create a temporary fixture directory
 local tmp_base = os.tmpname()
 os.remove(tmp_base)
-assert(os.execute("mkdir -p " .. tmp_base .. "/config " .. tmp_base .. "/db " .. tmp_base .. "/app/models") == 0
-  or os.execute("mkdir -p " .. tmp_base .. "/config " .. tmp_base .. "/db " .. tmp_base .. "/app/models") == true)
+ok_exec("mkdir -p "
+  .. tmp_base .. "/config "
+  .. tmp_base .. "/db/migrate "
+  .. tmp_base .. "/app/models/admin/billing "
+  .. tmp_base .. "/app/controllers/api "
+  .. tmp_base .. "/app/views/orders "
+  .. tmp_base .. "/spec/models "
+  .. tmp_base .. "/spec/requests/api "
+  .. tmp_base .. "/spec/system "
+  .. tmp_base .. "/spec/factories "
+  .. tmp_base .. "/packs/payments/app/controllers "
+  .. tmp_base .. "/packs/payments/spec/requests")
 
 local function write_file(path, content)
   local f = assert(io.open(path, "w"))
@@ -21,6 +39,18 @@ end
 write_file(tmp_base .. "/Gemfile", 'source "https://rubygems.org"\ngem "rails"\n')
 write_file(tmp_base .. "/config/application.rb", "# Rails app\n")
 write_file(tmp_base .. "/app/models/user.rb", "class User < ApplicationRecord; end\n")
+write_file(tmp_base .. "/app/models/person.rb", "class Person < ApplicationRecord; end\n")
+write_file(tmp_base .. "/app/models/admin/billing/invoice.rb", "module Admin::Billing; class Invoice < ApplicationRecord; end; end\n")
+write_file(tmp_base .. "/app/models/order.rb", "class Order < ApplicationRecord; end\n")
+write_file(tmp_base .. "/app/controllers/orders_controller.rb", "class OrdersController < ApplicationController; end\n")
+write_file(tmp_base .. "/app/controllers/api/orders_controller.rb", "class Api::OrdersController < ApplicationController; end\n")
+write_file(tmp_base .. "/spec/models/order_spec.rb", "# spec\n")
+write_file(tmp_base .. "/spec/requests/orders_spec.rb", "# spec\n")
+write_file(tmp_base .. "/spec/requests/api/orders_spec.rb", "# spec\n")
+write_file(tmp_base .. "/spec/system/orders_spec.rb", "# spec\n")
+write_file(tmp_base .. "/spec/factories/orders.rb", "# factory\n")
+write_file(tmp_base .. "/packs/payments/spec/requests/charges_spec.rb", "# pack spec\n")
+
 write_file(tmp_base .. "/Gemfile.lock", table.concat({
   "GEM",
   "  remote: https://rubygems.org/",
@@ -36,13 +66,31 @@ write_file(tmp_base .. "/Gemfile.lock", table.concat({
 }, "\n"))
 
 write_file(tmp_base .. "/db/schema.rb", table.concat({
-  'ActiveRecord::Schema[7.1].define(version: 2026_01_01) do',
-  '  create_table "users", comment: "Users table", force: :cascade do |t|',
-  '    t.string "email", null: false, comment: "Email address"',
+  'ActiveRecord::Schema[7.1].define(version: 2026_01_02_000000) do',
+  '  create_table "users", comment: "Users | primary", force: :cascade do |t|',
+  '    t.string "email", null: false, comment: "Email \\"main\\""',
   '    t.integer "role", default: 0, null: false',
+  '    t.datetime "created_at", default: -> { "CURRENT_TIMESTAMP" }, null: false',
   '    t.index ["email"], name: "idx_users_email", unique: true',
   '  end',
-  '  add_foreign_key "orders", "users", column: "user_id"',
+  '  create_table "orders", id: :uuid, force: :cascade do |t|',
+  '    t.bigint "user_id", null: false',
+  '    t.integer "total", default: 0',
+  '  end',
+  '  create_table "memberships", id: false, force: :cascade do |t|',
+  '    t.bigint "user_id", null: false',
+  '  end',
+  '  add_index "orders", ["user_id"], name: "idx_orders_user_id"',
+  '  add_foreign_key "orders", "users"',
+  'end',
+  '',
+}, "\n"))
+
+write_file(tmp_base .. "/db/queue_schema.rb", table.concat({
+  'ActiveRecord::Schema[7.1].define(version: 1) do',
+  '  create_table "solid_queue_jobs", force: :cascade do |t|',
+  '    t.string "queue_name", null: false',
+  '  end',
   'end',
   '',
 }, "\n"))
@@ -50,61 +98,181 @@ write_file(tmp_base .. "/db/schema.rb", table.concat({
 write_file(tmp_base .. "/db/structure.sql", table.concat({
   "CREATE TABLE `orders` (",
   "  `id` bigint NOT NULL AUTO_INCREMENT,",
-  "  `user_id` bigint NOT NULL COMMENT 'Owner user ID',",
+  "  `user_id` bigint NOT NULL COMMENT 'Owner''s user ID',",
+  "  `title` varchar(255) DEFAULT NULL,",
   "  `total` int NOT NULL DEFAULT '0',",
   "  PRIMARY KEY (`id`),",
   "  UNIQUE KEY `idx_orders_user_id` (`user_id`),",
+  "  FULLTEXT KEY `idx_orders_title` (`title`),",
   "  CONSTRAINT `fk_orders_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)",
-  ") ENGINE=InnoDB COMMENT='Orders table';",
+  ") ENGINE=InnoDB COMMENT='Orders'' table';",
   "",
-  'CREATE TABLE public.invoices (',
-  '  id bigint NOT NULL,',
-  '  amount numeric(10,2) NOT NULL DEFAULT 0,',
-  '  created_at timestamp without time zone NOT NULL',
-  ');',
-  'CREATE UNIQUE INDEX idx_invoices_id ON public.invoices USING btree (id);',
+  "CREATE TABLE public.users (",
+  "  id bigint NOT NULL,",
+  "  email character varying(255) NOT NULL",
+  ");",
+  "",
+  "CREATE TABLE public.invoices (",
+  "  id bigint NOT NULL,",
+  "  user_id bigint NOT NULL,",
+  "  amount numeric(10,2) NOT NULL DEFAULT 0,",
+  "  created_at timestamp without time zone NOT NULL",
+  ");",
+  "ALTER TABLE ONLY public.invoices",
+  "    ADD CONSTRAINT invoices_pkey PRIMARY KEY (id);",
+  "ALTER TABLE ONLY public.invoices",
+  "    ADD CONSTRAINT fk_rails_invoices_user FOREIGN KEY (user_id) REFERENCES public.users(id);",
+  "CREATE UNIQUE INDEX idx_invoices_id ON public.invoices USING btree (id);",
+  "CREATE INDEX idx_users_lower_email ON public.users USING btree (lower(email));",
+  "COMMENT ON TABLE public.invoices IS '請求書';",
+  "COMMENT ON COLUMN public.invoices.amount IS '請求金額';",
+  "INSERT INTO \"schema_migrations\" (version) VALUES",
+  "('20260101000000'),",
+  "('20260102000000');",
   "",
 }, "\n"))
 
--- 1. Project root detection + singular model lookup
+write_file(tmp_base .. "/db/migrate/20260101000000_create_users.rb", "class CreateUsers < ActiveRecord::Migration[7.1]\n  def change\n    create_table :users do |t|\n    end\n  end\nend\n")
+write_file(tmp_base .. "/db/migrate/20260102000000_create_orders.rb", "class CreateOrders < ActiveRecord::Migration[7.1]\n  def change\n    create_table :orders do |t|\n      t.references :user\n    end\n  end\nend\n")
+write_file(tmp_base .. "/db/migrate/20260103000000_add_status_to_orders.rb", "class AddStatusToOrders < ActiveRecord::Migration[7.1]\n  def change\n    add_column :orders, :status, :integer\n  end\nend\n")
+
+-- 1. Project root detection, normalize_pwd, singularize/pluralize, multi-level model lookup
 assert(project.find_rails_root(tmp_base .. "/app/models") == tmp_base)
+assert(project.normalize_pwd("file://localhost/tmp/my%20rails%20app") == "/tmp/my rails app")
+assert(project.singularize("people") == "person")
+assert(project.singularize("order_statuses") == "order_status")
+assert(project.singularize("batches") == "batch")
+assert(project.singularize("categories") == "category")
+assert(project.pluralize("person") == "people")
+assert(project.pluralize("category") == "categories")
+assert(project.pluralize("status") == "statuses")
+
 local models = project.model_candidates(tmp_base, "users")
 assert(#models == 1 and models[1] == tmp_base .. "/app/models/user.rb")
+local people_models = project.model_candidates(tmp_base, "people")
+assert(#people_models == 1 and people_models[1] == tmp_base .. "/app/models/person.rb")
+local deep_models = project.model_candidates(tmp_base, "admin_billing_invoices")
+assert(#deep_models == 1 and deep_models[1] == tmp_base .. "/app/models/admin/billing/invoice.rb")
 
--- 2. schema.rb parser
+-- 2. schema.rb parser (implicit PK, id: false, lambda default, escaped quotes, add_index, add_foreign_key, reverse refs)
 local rb_tables, rb_err = schema.parse_schema_rb(tmp_base .. "/db/schema.rb")
-assert(rb_tables and #rb_tables == 1, tostring(rb_err))
-assert(rb_tables[1].name == "users" and rb_tables[1].comment == "Users table")
-assert(#rb_tables[1].columns == 2 and rb_tables[1].columns[1].nullable == false)
-assert(#rb_tables[1].indexes == 1 and rb_tables[1].indexes[1].unique == true)
+assert(rb_tables and #rb_tables == 3, tostring(rb_err))
+local rb_by = {}
+for i = 1, #rb_tables do rb_by[rb_tables[i].name] = rb_tables[i] end
 
--- 3. structure.sql parser (both MySQL & PostgreSQL)
+-- users: implicit id + email + role + created_at = 4 columns
+assert(rb_by.users.comment == "Users | primary")
+assert(#rb_by.users.columns == 4)
+assert(rb_by.users.columns[1].name == "id" and rb_by.users.columns[1].primary_key == true)
+assert(rb_by.users.columns[2].name == "email" and rb_by.users.columns[2].comment == 'Email "main"')
+assert(rb_by.users.columns[4].default == '-> { "CURRENT_TIMESTAMP" }')
+assert(#rb_by.users.indexes == 1 and rb_by.users.indexes[1].unique == true)
+-- reverse FK populated on users
+assert(#rb_by.users.referenced_by == 1 and rb_by.users.referenced_by[1].from_table == "orders" and rb_by.users.referenced_by[1].column == "user_id")
+
+-- orders: uuid PK + user_id + total; standalone add_index + inferred FK column
+assert(rb_by.orders.columns[1].name == "id" and rb_by.orders.columns[1].type == "uuid")
+assert(#rb_by.orders.indexes == 1 and rb_by.orders.indexes[1].name == "idx_orders_user_id")
+assert(#rb_by.orders.foreign_keys == 1 and rb_by.orders.foreign_keys[1].to_table == "users" and rb_by.orders.foreign_keys[1].column == "user_id")
+
+-- memberships: id: false -> no implicit id
+assert(#rb_by.memberships.columns == 1 and rb_by.memberships.columns[1].name == "user_id")
+
+-- Markdown escapes `|` and includes Referenced By + relations helper
+local md_users = schema.format_markdown(rb_by.users)
+assert(md_users:find("Users | primary", 1, true))
+assert(md_users:find("### Referenced By", 1, true) and md_users:find("`orders.user_id`", 1, true))
+local md_rel = schema.format_markdown_with_relations(rb_by.orders, rb_by)
+assert(md_rel:find("## Table `orders`", 1, true) and md_rel:find("## Table `users`", 1, true))
+
+-- Multi-DB source discovery + cross-table column search
+local sources = schema.list_sources(tmp_base)
+assert(#sources >= 3)
+local all_cols = schema.search_columns(rb_tables)
+assert(#all_cols == 8)
+
+-- 3. structure.sql parser (MySQL FULLTEXT KEY + escaped quotes, Postgres ALTER TABLE PK/FK + COMMENT ON + expression index)
 local sql_tables, sql_err = schema.parse_structure_sql(tmp_base .. "/db/structure.sql")
-assert(sql_tables and #sql_tables == 2, tostring(sql_err))
--- Sorted alphabetically: invoices, orders
-assert(sql_tables[1].name == "invoices" and #sql_tables[1].columns == 3 and #sql_tables[1].indexes == 1)
-assert(sql_tables[2].name == "orders" and sql_tables[2].comment == "Orders table")
-assert(#sql_tables[2].columns == 3 and sql_tables[2].columns[2].comment == "Owner user ID")
-assert(#sql_tables[2].foreign_keys == 1 and sql_tables[2].foreign_keys[1].to_table == "users")
+assert(sql_tables and #sql_tables == 3, tostring(sql_err))
+local sql_by = {}
+for i = 1, #sql_tables do sql_by[sql_tables[i].name] = sql_tables[i] end
 
-local md = schema.format_markdown(sql_tables[2])
-assert(md:find("`user_id`", 1, true) and md:find("Owner user ID", 1, true))
+-- MySQL orders: FULLTEXT KEY parsed as index (not a fake column!)
+assert(sql_by.orders.comment == "Orders' table")
+assert(#sql_by.orders.columns == 4)
+assert(sql_by.orders.columns[2].comment == "Owner's user ID")
+assert(#sql_by.orders.indexes == 3)
+assert(#sql_by.orders.foreign_keys == 1 and sql_by.orders.foreign_keys[1].to_table == "users")
+
+-- Postgres invoices: multi-line ALTER TABLE PK + FK + COMMENT ON TABLE/COLUMN
+assert(sql_by.invoices.comment == "請求書")
+assert(#sql_by.invoices.columns == 4)
+assert(sql_by.invoices.columns[3].comment == "請求金額")
+assert(#sql_by.invoices.indexes == 2)
+assert(#sql_by.invoices.foreign_keys == 1 and sql_by.invoices.foreign_keys[1].to_table == "users" and sql_by.invoices.foreign_keys[1].column == "user_id")
+
+-- Postgres users: expression index lower(email) + reverse refs from both orders and invoices
+assert(#sql_by.users.indexes == 1 and sql_by.users.indexes[1].columns[1] == "lower(email)")
+assert(#sql_by.users.referenced_by == 2)
 
 -- 4. Gemfile.lock parser
 local glist, gerr = gems.parse_gemfile_lock(tmp_base)
 assert(glist and #glist == 3, tostring(gerr))
 assert(glist[1].name == "activesupport" and glist[2].name == "rails" and glist[3].name == "rspec-rails")
 
--- 5. RSpec candidate mapping
+-- 5. RSpec candidate mapping (models, controllers, views, factories, Packwerk packs)
 local c1 = rspec.spec_candidates_for_file("app/models/order.rb")
 assert(c1[1] == "spec/models/order_spec.rb")
 local c2 = rspec.spec_candidates_for_file("app/controllers/api/orders_controller.rb")
 assert(c2[1] == "spec/controllers/api/orders_controller_spec.rb")
 assert(c2[2] == "spec/requests/api/orders_spec.rb")
+assert(c2[4] == "spec/system/api/orders_spec.rb")
 local c3 = rspec.spec_candidates_for_file("lib/billing/calculator.rb")
 assert(c3[1] == "spec/lib/billing/calculator_spec.rb")
+local c4 = rspec.spec_candidates_for_file("spec/factories/orders.rb")
+assert(c4[1] == "spec/models/order_spec.rb")
+local c5 = rspec.spec_candidates_for_file("app/views/orders/index.html.erb")
+assert(c5[1] == "spec/views/orders/index.html.erb_spec.rb" and c5[2] == "spec/requests/orders_spec.rb")
+local c6 = rspec.spec_candidates_for_file("packs/payments/app/controllers/charges_controller.rb")
+assert(c6[1] == "packs/payments/spec/controllers/charges_controller_spec.rb")
+assert(c6[2] == "packs/payments/spec/requests/charges_spec.rb")
 
--- 6. setup() registers all 5 actions and keybindings with stubbed rex global
+-- 6. Migrations module (pending detection + find_for_table)
+local migs = migrations.list(tmp_base)
+assert(#migs == 3)
+assert(migs[1].version == "20260103000000" and migs[1].pending == true)
+assert(migs[2].version == "20260102000000" and migs[2].pending == false)
+assert(migs[3].version == "20260101000000" and migs[3].pending == false)
+
+local order_migs = migrations.find_for_table(tmp_base, "orders")
+assert(#order_migs == 2 and order_migs[1].version == "20260103000000" and order_migs[1].line == 3)
+
+-- Verify structure.sql schema_migrations parsing too
+write_file(tmp_base .. "/config/application.rb", "config.active_record.schema_format = :sql\n")
+local applied_sql = migrations.read_applied_versions(tmp_base)
+assert(applied_sql.mode == "set" and applied_sql.versions["20260101000000"] == true and not applied_sql.versions["20260103000000"])
+local migs_sql = migrations.list(tmp_base)
+assert(migs_sql[1].pending == true and migs_sql[2].pending == false)
+
+-- 7. Related files navigator
+local rels, rel_tbl = related.find_related(tmp_base, "app/models/order.rb")
+assert(rel_tbl == "orders")
+local rel_set = {}
+for i = 1, #rels do rel_set[rels[i].rel_path] = rels[i].kind end
+assert(rel_set["app/controllers/orders_controller.rb"] == "Controller")
+assert(rel_set["spec/models/order_spec.rb"])
+assert(rel_set["spec/requests/orders_spec.rb"] == "Request Spec")
+assert(rel_set["spec/factories/orders.rb"] == "Factory")
+
+-- 8. Runner editor command parsing (including arguments like `code --wait` and `nvim -u NONE`)
+local p_code = runner.parse_editor_command("code --wait")
+assert(p_code.bin == "code" and p_code.base == "code" and p_code.is_gui == true and p_code.args[1] == "--wait")
+local cmd_code, is_gui_code = runner.build_open_command({ editor = "code --wait", file = "/tmp/a.rb", line = 42 })
+assert(is_gui_code == true and cmd_code:find("'-g'", 1, true) == nil and cmd_code:find("-g '/tmp/a.rb:42'", 1, true))
+local cmd_nvim, is_gui_nvim = runner.build_open_command({ editor = "nvim -u NONE", file = "/tmp/a b.rb", line = 10 })
+assert(is_gui_nvim == false and cmd_nvim == "'nvim' '-u' 'NONE' +10 '/tmp/a b.rb'")
+
+-- 9. setup() registers all 9 actions and keybindings with stubbed rex global
 local actions, bindings = {}, {}
 rex = {
   action = function(spec)
@@ -116,9 +284,20 @@ rex = {
 require("rex-rails").setup({
   keybindings = { rails_schema = "ctrl+b>r>s" },
 })
-assert(actions.rails_schema and actions.rails_rspec_related and actions.rails_rspec_failed
-  and actions.rails_gem_source and actions.rails_run)
+for _, name in ipairs({
+  "rails_schema",
+  "rails_schema_columns",
+  "rails_rspec_related",
+  "rails_rspec_file",
+  "rails_rspec_failed",
+  "rails_related",
+  "rails_migrations",
+  "rails_gem_source",
+  "rails_run",
+}) do
+  assert(actions[name], "missing action: " .. name)
+end
 assert(bindings["ctrl+b>r>s"] == "rails_schema")
 
-os.execute("rm -rf " .. tmp_base)
+ok_exec("rm -rf " .. tmp_base)
 print("ALL REX-RAILS LUA 5.1 UNIT TESTS PASSED.")

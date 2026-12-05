@@ -1,4 +1,9 @@
+local project = require("rex-rails.project")
+local runner = require("rex-rails.runner")
+
 local M = {}
+
+local gem_path_cache = {}
 
 ---Parse `Gemfile.lock` and return a sorted list of `{ name, version }` entries.
 ---@param rails_root string
@@ -35,20 +40,23 @@ function M.parse_gemfile_lock(rails_root)
   return gems, nil
 end
 
-local function shell_quote(s)
-  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
-end
-
 ---Resolve the installed filesystem path of a gem via `bundle info --path` in the project's login shell.
+---Caches results in-memory per `(rails_root, gem_name)` for the session.
 ---@param rails_root string
 ---@param gem_name string
----@param opts? { shell?: string }
+---@param opts? { shell?: string, shell_args?: string[], no_cache?: boolean }
 ---@return string? path
 ---@return string? err
 function M.resolve_gem_path(rails_root, gem_name, opts)
+  local cache_key = rails_root .. "\0" .. gem_name
+  if not (opts and opts.no_cache) and gem_path_cache[cache_key] then
+    return gem_path_cache[cache_key], nil
+  end
+
   local shell = (opts and opts.shell) or os.getenv("SHELL") or "/bin/zsh"
-  local cmd = "bundle info --path " .. shell_quote(gem_name)
-  local res, err = rex.exec({ shell, "-lc", cmd }, {
+  local bundle_bin = project.file_exists(rails_root .. "/bin/bundle") and "bin/bundle" or "bundle"
+  local cmd = bundle_bin .. " info --path " .. runner.shell_quote(gem_name)
+  local res, err = rex.exec(runner.build_shell_argv(shell, cmd, opts), {
     cwd = rails_root,
     timeout = 15,
   })
@@ -68,7 +76,12 @@ function M.resolve_gem_path(rails_root, gem_name, opts)
   if not last or last == "" then
     return nil, "bundle info returned empty path"
   end
+  gem_path_cache[cache_key] = last
   return last, nil
+end
+
+function M.clear_cache()
+  gem_path_cache = {}
 end
 
 return M

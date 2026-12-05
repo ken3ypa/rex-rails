@@ -2,6 +2,67 @@ local M = {}
 
 local TERMINAL = "com.superlogical.terminal"
 
+local IRREGULAR_SINGULAR = {
+  people = "person",
+  children = "child",
+  men = "man",
+  women = "woman",
+  mice = "mouse",
+  geese = "goose",
+  feet = "foot",
+  teeth = "tooth",
+  oxen = "ox",
+  indices = "index",
+  matrices = "matrix",
+  vertices = "vertex",
+  analyses = "analysis",
+  bases = "basis",
+  diagnoses = "diagnosis",
+  criteria = "criterion",
+  phenomena = "phenomenon",
+  quizzes = "quiz",
+  media = "medium",
+  data = "datum",
+  news = "news",
+  series = "series",
+  species = "species",
+  equipment = "equipment",
+  information = "information",
+  feedback = "feedback",
+  sheep = "sheep",
+  fish = "fish",
+}
+
+local IRREGULAR_PLURAL = {
+  person = "people",
+  child = "children",
+  man = "men",
+  woman = "women",
+  mouse = "mice",
+  goose = "geese",
+  foot = "feet",
+  tooth = "teeth",
+  ox = "oxen",
+  index = "indices",
+  matrix = "matrices",
+  vertex = "vertices",
+  analysis = "analyses",
+  basis = "bases",
+  diagnosis = "diagnoses",
+  criterion = "criteria",
+  phenomenon = "phenomena",
+  quiz = "quizzes",
+  medium = "media",
+  news = "news",
+  series = "series",
+  species = "species",
+  equipment = "equipment",
+  information = "information",
+  feedback = "feedback",
+  sheep = "sheep",
+  fish = "fish",
+}
+
 function M.file_exists(path)
   local f = io.open(path, "r")
   if f then
@@ -86,50 +147,184 @@ function M.current_rails_root()
   return root, cwd, nil
 end
 
----Naive English singularizer for Rails table -> model filename lookup.
+---Return ordered candidate singular forms for a snake_case Rails identifier.
+---@param word string
+---@return string[]
+function M.singularize_candidates(word)
+  if type(word) ~= "string" or word == "" then
+    return {}
+  end
+
+  local prefix, last = word:match("^(.*_)([^_]+)$")
+  if not prefix then
+    prefix, last = "", word
+  end
+
+  local out = {}
+  local seen = {}
+  local function add(s)
+    if s and s ~= "" and not seen[s] then
+      seen[s] = true
+      out[#out + 1] = prefix .. s
+    end
+  end
+
+  if IRREGULAR_SINGULAR[last] then
+    add(IRREGULAR_SINGULAR[last])
+    if last == "data" then
+      add("data")
+    end
+    return out
+  end
+
+  if #last > 3 and last:match("ies$") then
+    add((last:gsub("ies$", "y")))
+    add((last:gsub("s$", "")))
+  elseif last:match("sses$") or last:match("xes$") or last:match("zes$") or last:match("ches$") or last:match("shes$") then
+    add((last:gsub("es$", "")))
+    add((last:gsub("s$", "")))
+  elseif last:match("statuses$") or last:match("buses$") or last:match("aliases$") or last:match("campuses$") then
+    add((last:gsub("es$", "")))
+  elseif last:match("ses$") then
+    -- Ambiguous: `courses` -> `course` vs `statuses` -> `status`
+    add((last:gsub("s$", "")))
+    add((last:gsub("es$", "")))
+  elseif last:match("ves$") then
+    add((last:gsub("ves$", "f")))
+    add((last:gsub("ves$", "fe")))
+    add((last:gsub("s$", "")))
+  elseif last:match("ss$") or last:match("us$") or last:match("is$") then
+    add(last)
+  elseif last:match("s$") then
+    add((last:gsub("s$", "")))
+  else
+    add(last)
+  end
+
+  return out
+end
+
+---Best-guess singular form of a snake_case Rails identifier.
+---@param word string
+---@return string
+function M.singularize(word)
+  local cands = M.singularize_candidates(word)
+  return cands[1] or word
+end
+
+---Best-guess plural form of a snake_case Rails identifier.
+---@param word string
+---@return string
+function M.pluralize(word)
+  if type(word) ~= "string" or word == "" then
+    return word
+  end
+  local prefix, last = word:match("^(.*_)([^_]+)$")
+  if not prefix then
+    prefix, last = "", word
+  end
+
+  if IRREGULAR_PLURAL[last] then
+    return prefix .. IRREGULAR_PLURAL[last]
+  end
+  if last:match("[^aeiou]y$") then
+    return prefix .. last:gsub("y$", "ies")
+  end
+  if last:match("s$") or last:match("x$") or last:match("z$") or last:match("ch$") or last:match("sh$") then
+    return prefix .. last .. "es"
+  end
+  return prefix .. last .. "s"
+end
+
+---Generate namespace path variants by replacing underscores with `/`.
+---e.g. "admin_billing_invoice" -> { "admin_billing_invoice", "admin/billing_invoice", "admin/billing/invoice", "admin_billing/invoice" }
+---@param s string
+---@return string[]
+local function namespace_variants(s)
+  local parts = {}
+  for part in s:gmatch("[^_]+") do
+    parts[#parts + 1] = part
+  end
+  local out = { s }
+  local seen = { [s] = true }
+  local function add(v)
+    if not seen[v] then
+      seen[v] = true
+      out[#out + 1] = v
+    end
+  end
+
+  if #parts <= 1 then
+    return out
+  end
+
+  -- Leading namespace splits: a/b_c, a/b/c
+  for split = 1, #parts - 1 do
+    local left = table.concat(parts, "/", 1, split)
+    local right = table.concat(parts, "_", split + 1, #parts)
+    add(left .. "/" .. right)
+  end
+  -- Single split at any boundary: a_b/c
+  for split = 1, #parts - 1 do
+    local left = table.concat(parts, "_", 1, split)
+    local right = table.concat(parts, "_", split + 1, #parts)
+    add(left .. "/" .. right)
+  end
+  -- All slashes
+  add(table.concat(parts, "/"))
+  return out
+end
+
+---Resolve existing model file(s) under `app/models/` for a database table name.
+---@param root string
 ---@param table_name string
 ---@return string[] candidates
 function M.model_candidates(root, table_name)
-  local singulars = {}
-  local function add(s)
-    if s and s ~= "" then
-      singulars[#singulars + 1] = s
-    end
-  end
-
-  if table_name:match("ies$") then
-    add((table_name:gsub("ies$", "y")))
-  elseif table_name:match("statuses$") or table_name:match("addresses$") or table_name:match("classes$") or table_name:match("boxes$") or table_name:match("matches$") then
-    add((table_name:gsub("es$", "")))
-  elseif table_name:match("ses$") then
-    add((table_name:gsub("es$", "")))
-    add((table_name:gsub("s$", "")))
-  elseif table_name:match("s$") then
-    add((table_name:gsub("s$", "")))
-  else
-    add(table_name)
-  end
-
+  local singulars = M.singularize_candidates(table_name)
   local found = {}
   local seen = {}
   for i = 1, #singulars do
-    local s = singulars[i]
-    local direct = root .. "/app/models/" .. s .. ".rb"
-    if not seen[direct] and M.file_exists(direct) then
-      seen[direct] = true
-      found[#found + 1] = direct
-    end
-    -- Try namespaced path: foo_bars -> foo/bar.rb
-    local ns = s:gsub("_", "/", 1)
-    if ns ~= s then
-      local nested = root .. "/app/models/" .. ns .. ".rb"
-      if not seen[nested] and M.file_exists(nested) then
-        seen[nested] = true
-        found[#found + 1] = nested
+    local variants = namespace_variants(singulars[i])
+    for j = 1, #variants do
+      local candidate = root .. "/app/models/" .. variants[j] .. ".rb"
+      if not seen[candidate] and M.file_exists(candidate) then
+        seen[candidate] = true
+        found[#found + 1] = candidate
       end
     end
   end
   return found
+end
+
+---List relative file paths under `root/rel_dir` matching an optional suffix (e.g. ".rb").
+---@param root string
+---@param rel_dir string
+---@param suffix? string
+---@return string[]
+function M.list_files(root, rel_dir, suffix)
+  local target = rel_dir and rel_dir ~= "" and (root .. "/" .. rel_dir) or root
+  local args = { "find", target, "-type", "f" }
+  if suffix and suffix ~= "" then
+    args[#args + 1] = "-name"
+    args[#args + 1] = "*" .. suffix
+  end
+  local res = rex.exec(args, { cwd = root, timeout = 5 })
+  if not res or not res.ok or not res.stdout then
+    return {}
+  end
+
+  local prefix = root .. "/"
+  local plen = #prefix
+  local out = {}
+  for line in res.stdout:gmatch("[^\r\n]+") do
+    if line:sub(1, plen) == prefix then
+      out[#out + 1] = line:sub(plen + 1)
+    elseif line ~= "" then
+      out[#out + 1] = line
+    end
+  end
+  table.sort(out)
+  return out
 end
 
 return M
