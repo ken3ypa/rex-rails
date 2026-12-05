@@ -105,16 +105,29 @@ function M.build_shell_argv(shell, cmd, opts)
 end
 
 function M.copy_to_clipboard(text)
+  local pbcopy_env = {
+    LC_ALL = false,
+    LC_CTYPE = "UTF-8",
+    LANG = "en_US.UTF-8",
+  }
   local candidates = {
-    { "pbcopy" },
-    { "wl-copy" },
-    { "xclip", "-selection", "clipboard" },
-    { "xsel", "--clipboard", "--input" },
+    { argv = { "/usr/bin/pbcopy" }, env = pbcopy_env, label = "pbcopy" },
+    { argv = { "pbcopy" }, env = pbcopy_env, label = "pbcopy" },
+    { argv = { "wl-copy" }, label = "wl-copy" },
+    { argv = { "xclip", "-selection", "clipboard" }, label = "xclip" },
+    { argv = { "xsel", "--clipboard", "--input" }, label = "xsel" },
   }
   for i = 1, #candidates do
-    local res, err = rex.exec(candidates[i], { stdin = text, stdout = false, stderr = false, timeout = 3 })
+    local c = candidates[i]
+    local res, err = rex.exec(c.argv, {
+      stdin = text,
+      env = c.env,
+      stdout = false,
+      stderr = false,
+      timeout = 3,
+    })
     if res and res.ok and not err then
-      return true, candidates[i][1]
+      return true, c.label
     end
   end
   return false, nil

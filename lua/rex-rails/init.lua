@@ -121,13 +121,16 @@ local function show_table_migrations(ctx, root, tbl, opts)
     }
   end
 
-  local picked = rex.ui.pick({
+  local picked, why = rex.ui.pick({
     title = string.format("Migrations for `%s` (%d)", tbl.name, #hits),
-    placeholder = "Pick a migration to open at the matching line...",
+    placeholder = "Pick a migration to open at the matching line... (Esc to go back)",
     items = cap_items(items),
   })
-  if not picked or picked == "__back__" then
-    return picked == "__back__"
+  if not picked then
+    return why == nil or why == "cancelled"
+  end
+  if picked == "__back__" then
+    return true
   end
   local chosen = by_id[picked]
   if chosen then
@@ -286,16 +289,24 @@ local function inspect_table(ctx, root, start_tbl, tables, by_name, opts, allow_
     end
     status_note = nil
 
-    local choice = rex.ui.pick({
+    local choice, why = rex.ui.pick({
       title = title,
-      placeholder = "Filter columns, indexes, FKs, or pick an action...",
+      placeholder = "Filter columns, indexes, FKs, or pick an action... (Esc to go back)",
       items = cap_items(items),
     })
     if not choice then
-      return false
-    end
-
-    if choice == "__back_prev__" then
+      if why == nil or why == "cancelled" then
+        if #history > 0 then
+          current = table.remove(history)
+        elseif allow_back_to_list then
+          return true
+        else
+          return false
+        end
+      else
+        return false
+      end
+    elseif choice == "__back_prev__" then
       current = table.remove(history)
     elseif choice == "__back_list__" then
       return true
@@ -494,13 +505,19 @@ local function action_schema_columns(ctx, opts)
   end
 
   local source_base = source_path:match("([^/]+)$") or source_path
-  local picked = rex.ui.pick({
-    title = string.format("Rails Columns: %d across %d tables (%s)", #cols, #tables, source_base),
-    placeholder = "Filter by table.column or comment...",
-    items = cap_items(items),
-  })
-  if picked and by_id[picked] then
-    inspect_table(ctx, root, by_id[picked].table, tables, by_name, opts, false)
+  while true do
+    local picked = rex.ui.pick({
+      title = string.format("Rails Columns: %d across %d tables (%s)", #cols, #tables, source_base),
+      placeholder = "Filter by table.column or comment...",
+      items = cap_items(items),
+    })
+    if not picked or not by_id[picked] then
+      return
+    end
+    local back = inspect_table(ctx, root, by_id[picked].table, tables, by_name, opts, true)
+    if not back then
+      return
+    end
   end
 end
 
@@ -745,80 +762,99 @@ local function action_related(ctx, opts)
     end
   end
 
-  local picked_src = rex.ui.pick({
-    title = string.format("Rails: Jump to Related (%d files)", #sources),
-    placeholder = "Pick a model, controller, spec, or factory...",
-    items = cap_items(items),
-  })
-  if not picked_src then
-    return
-  end
-
-  local rel_items, table_name = related.find_related(root, picked_src)
   local editor_label = get_editor_label(opts)
   local rspec_cmd = get_rspec_cmd(opts)
-
   local tables = schema.load(root)
   local by_name = tables and index_tables(tables) or {}
-  local matched_tbl = table_name and by_name[table_name] or nil
 
-  local pick_items = {
-    {
-      id = "open:" .. picked_src,
-      title = "Open " .. picked_src,
-      subtitle = "Selected file (" .. editor_label .. ")",
-      icon = "code",
-      detail = "source",
-    },
-  }
-  if matched_tbl then
-    pick_items[#pick_items + 1] = {
-      id = "schema:" .. matched_tbl.name,
-      title = "Schema: " .. matched_tbl.name,
-      subtitle = string.format("%d cols · %d idx · %d FKs",
-        #matched_tbl.columns, #matched_tbl.indexes, #matched_tbl.foreign_keys),
-      icon = "database",
-      detail = "schema",
+  while true do
+    local picked_src = rex.ui.pick({
+      title = string.format("Rails: Jump to Related (%d files)", #sources),
+      placeholder = "Pick a model, controller, spec, or factory...",
+      items = cap_items(items),
+    })
+    if not picked_src then
+      return
+    end
+
+    local rel_items, table_name = related.find_related(root, picked_src)
+    local matched_tbl = table_name and by_name[table_name] or nil
+
+    local pick_items = {
+      {
+        id = "open:" .. picked_src,
+        title = "Open " .. picked_src,
+        subtitle = "Selected file (" .. editor_label .. ")",
+        icon = "code",
+        detail = "source",
+      },
     }
-  end
-  for i = 1, #rel_items do
-    local it = rel_items[i]
-    pick_items[#pick_items + 1] = {
-      id = "open:" .. it.rel_path,
-      title = it.kind .. ": " .. it.rel_path,
-      subtitle = "Open with " .. editor_label,
-      icon = it.icon,
-      detail = it.kind,
-    }
-    if it.rel_path:match("_spec%.rb$") then
+    if matched_tbl then
       pick_items[#pick_items + 1] = {
-        id = "run:" .. it.rel_path,
-        title = "Run " .. it.rel_path,
-        subtitle = rspec_cmd .. " " .. it.rel_path,
-        icon = "terminal",
-        detail = "rspec",
+        id = "schema:" .. matched_tbl.name,
+        title = "Schema: " .. matched_tbl.name,
+        subtitle = string.format("%d cols · %d idx · %d FKs",
+          #matched_tbl.columns, #matched_tbl.indexes, #matched_tbl.foreign_keys),
+        icon = "database",
+        detail = "schema",
       }
     end
-  end
+    for i = 1, #rel_items do
+      local it = rel_items[i]
+      pick_items[#pick_items + 1] = {
+        id = "open:" .. it.rel_path,
+        title = it.kind .. ": " .. it.rel_path,
+        subtitle = "Open with " .. editor_label,
+        icon = it.icon,
+        detail = it.kind,
+      }
+      if it.rel_path:match("_spec%.rb$") then
+        pick_items[#pick_items + 1] = {
+          id = "run:" .. it.rel_path,
+          title = "Run " .. it.rel_path,
+          subtitle = rspec_cmd .. " " .. it.rel_path,
+          icon = "terminal",
+          detail = "rspec",
+        }
+      end
+    end
+    pick_items[#pick_items + 1] = {
+      id = "__back__",
+      title = "← Back to Files",
+      subtitle = "Or press Escape to go back",
+      icon = "folder",
+      detail = "Esc",
+    }
 
-  local choice = rex.ui.pick({
-    title = "Related to " .. picked_src,
-    placeholder = "Jump to related file, schema, or run spec...",
-    items = cap_items(pick_items),
-  })
-  if not choice then
-    return
-  end
-
-  if choice:sub(1, 5) == "open:" then
-    open_file(ctx, root, root .. "/" .. choice:sub(6), opts)
-  elseif choice:sub(1, 4) == "run:" then
-    local sp = choice:sub(5)
-    run_rspec_command(ctx, root, rspec_cmd .. " " .. runner.shell_quote(sp), sp:match("([^/]+)$") or "rspec", opts)
-  elseif choice:sub(1, 7) == "schema:" then
-    local tname = choice:sub(8)
-    if by_name[tname] then
-      inspect_table(ctx, root, by_name[tname], tables, by_name, opts, false)
+    while true do
+      local choice, why = rex.ui.pick({
+        title = "Related to " .. picked_src,
+        placeholder = "Jump to related file, schema, or run spec... (Esc to go back)",
+        items = cap_items(pick_items),
+      })
+      if not choice then
+        if why == nil or why == "cancelled" then
+          break
+        end
+        return
+      elseif choice == "__back__" then
+        break
+      elseif choice:sub(1, 5) == "open:" then
+        open_file(ctx, root, root .. "/" .. choice:sub(6), opts)
+        return
+      elseif choice:sub(1, 4) == "run:" then
+        local sp = choice:sub(5)
+        run_rspec_command(ctx, root, rspec_cmd .. " " .. runner.shell_quote(sp), sp:match("([^/]+)$") or "rspec", opts)
+        return
+      elseif choice:sub(1, 7) == "schema:" then
+        local tname = choice:sub(8)
+        if by_name[tname] then
+          local back = inspect_table(ctx, root, by_name[tname], tables, by_name, opts, true)
+          if not back then
+            return
+          end
+        end
+      end
     end
   end
 end
@@ -878,59 +914,70 @@ local function action_migrations(ctx, opts)
   local title = pending_count > 0
     and string.format("Rails Migrations: %d total (%d pending)", #list, pending_count)
     or string.format("Rails Migrations: %d total (all applied)", #list)
-
-  local picked = rex.ui.pick({
-    title = title,
-    placeholder = "Filter migrations by name or version...",
-    items = cap_items(items),
-  })
-  if not picked then
-    return
-  end
-
-  if picked == "__migrate__" then
-    open_split(ctx, root, opts, { cmd = rails_bin .. " db:migrate", label = "db:migrate", keep_open = true })
-    return
-  elseif picked == "__test_prepare__" then
-    open_split(ctx, root, opts, { cmd = rails_bin .. " db:test:prepare", label = "db:test:prepare", keep_open = true })
-    return
-  end
-
-  local ver = picked:match("^mig:(.+)$")
-  local mig = ver and by_ver[ver] or nil
-  if not mig then
-    return
-  end
-
   local editor_label = get_editor_label(opts)
-  local action = rex.ui.pick({
-    title = mig.version .. "_" .. mig.name .. ".rb",
-    placeholder = "Choose action for this migration...",
-    items = {
-      { id = "open", title = "Open in editor (" .. editor_label .. ")", subtitle = mig.rel_path, icon = "code" },
-      { id = "leaf", title = "Preview in leaf", subtitle = mig.rel_path, icon = "document" },
-      { id = "up", title = "Run db:migrate:up", subtitle = rails_bin .. " db:migrate:up VERSION=" .. mig.version, icon = "database" },
-      { id = "down", title = "Run db:migrate:down", subtitle = rails_bin .. " db:migrate:down VERSION=" .. mig.version, icon = "database" },
-      { id = "redo", title = "Run db:migrate:redo", subtitle = rails_bin .. " db:migrate:redo VERSION=" .. mig.version, icon = "database" },
-      { id = "copy", title = "Copy version (" .. mig.version .. ")", subtitle = mig.version, icon = "tag" },
-    },
-  })
-  if not action then
-    return
-  end
 
-  if action == "open" then
-    open_file(ctx, root, mig.abs_path, opts)
-  elseif action == "leaf" then
-    open_file(ctx, root, mig.abs_path, opts, { mode = "leaf" })
-  elseif action == "up" then
-    open_split(ctx, root, opts, { cmd = rails_bin .. " db:migrate:up VERSION=" .. mig.version, label = "migrate:up", keep_open = true })
-  elseif action == "down" then
-    open_split(ctx, root, opts, { cmd = rails_bin .. " db:migrate:down VERSION=" .. mig.version, label = "migrate:down", keep_open = true })
-  elseif action == "redo" then
-    open_split(ctx, root, opts, { cmd = rails_bin .. " db:migrate:redo VERSION=" .. mig.version, label = "migrate:redo", keep_open = true })
-  elseif action == "copy" then
-    runner.copy_to_clipboard(mig.version)
+  while true do
+    local picked = rex.ui.pick({
+      title = title,
+      placeholder = "Filter migrations by name or version...",
+      items = cap_items(items),
+    })
+    if not picked then
+      return
+    end
+
+    if picked == "__migrate__" then
+      open_split(ctx, root, opts, { cmd = rails_bin .. " db:migrate", label = "db:migrate", keep_open = true })
+      return
+    elseif picked == "__test_prepare__" then
+      open_split(ctx, root, opts, { cmd = rails_bin .. " db:test:prepare", label = "db:test:prepare", keep_open = true })
+      return
+    end
+
+    local ver = picked:match("^mig:(.+)$")
+    local mig = ver and by_ver[ver] or nil
+    if not mig then
+      return
+    end
+
+    local action, why = rex.ui.pick({
+      title = mig.version .. "_" .. mig.name .. ".rb",
+      placeholder = "Choose action for this migration... (Esc to go back)",
+      items = {
+        { id = "open", title = "Open in editor (" .. editor_label .. ")", subtitle = mig.rel_path, icon = "code" },
+        { id = "leaf", title = "Preview in leaf", subtitle = mig.rel_path, icon = "document" },
+        { id = "up", title = "Run db:migrate:up", subtitle = rails_bin .. " db:migrate:up VERSION=" .. mig.version, icon = "database" },
+        { id = "down", title = "Run db:migrate:down", subtitle = rails_bin .. " db:migrate:down VERSION=" .. mig.version, icon = "database" },
+        { id = "redo", title = "Run db:migrate:redo", subtitle = rails_bin .. " db:migrate:redo VERSION=" .. mig.version, icon = "database" },
+        { id = "copy", title = "Copy version (" .. mig.version .. ")", subtitle = mig.version, icon = "tag" },
+        { id = "__back__", title = "← Back to Migrations", subtitle = "Or press Escape to go back", icon = "document", detail = "Esc" },
+      },
+    })
+    if not action then
+      if why ~= nil and why ~= "cancelled" then
+        return
+      end
+    elseif action == "__back__" then
+      -- loop returns to migration list
+    elseif action == "open" then
+      open_file(ctx, root, mig.abs_path, opts)
+      return
+    elseif action == "leaf" then
+      open_file(ctx, root, mig.abs_path, opts, { mode = "leaf" })
+      return
+    elseif action == "up" then
+      open_split(ctx, root, opts, { cmd = rails_bin .. " db:migrate:up VERSION=" .. mig.version, label = "migrate:up", keep_open = true })
+      return
+    elseif action == "down" then
+      open_split(ctx, root, opts, { cmd = rails_bin .. " db:migrate:down VERSION=" .. mig.version, label = "migrate:down", keep_open = true })
+      return
+    elseif action == "redo" then
+      open_split(ctx, root, opts, { cmd = rails_bin .. " db:migrate:redo VERSION=" .. mig.version, label = "migrate:redo", keep_open = true })
+      return
+    elseif action == "copy" then
+      runner.copy_to_clipboard(mig.version)
+      return
+    end
   end
 end
 
@@ -959,56 +1006,70 @@ local function action_gem_source(ctx, opts)
     }
   end
 
-  local gem_name = rex.ui.pick({
-    title = string.format("Rails Gems: %d locked in Gemfile.lock", #list),
-    placeholder = "Filter gems...",
-    items = cap_items(items),
-  })
-  if not gem_name then
-    return
-  end
-
-  local gem_path, path_err = gems.resolve_gem_path(root, gem_name, opts)
-  if not gem_path then
-    notify_error("Rails: Open Gem Source (" .. gem_name .. ")", path_err)
-    return
-  end
-
   local editor_label = get_editor_label(opts)
-  local open_items = {
-    { id = "editor", title = "Open in editor (" .. editor_label .. ")", subtitle = gem_path, icon = "code" },
-    { id = "shell", title = "Open shell in gem directory", subtitle = gem_path, icon = "terminal" },
-    { id = "copy", title = "Copy gem path to clipboard", subtitle = gem_path, icon = "folder" },
-  }
-  for _, readme in ipairs({ "README.md", "README.rdoc", "README" }) do
-    if project.file_exists(gem_path .. "/" .. readme) then
-      open_items[#open_items + 1] = {
-        id = "leaf:" .. gem_path .. "/" .. readme,
-        title = "Read " .. readme .. " in leaf",
-        subtitle = gem_path .. "/" .. readme,
-        icon = "document",
-      }
-      break
+  while true do
+    local gem_name = rex.ui.pick({
+      title = string.format("Rails Gems: %d locked in Gemfile.lock", #list),
+      placeholder = "Filter gems...",
+      items = cap_items(items),
+    })
+    if not gem_name then
+      return
     end
-  end
 
-  local action = rex.ui.pick({
-    title = "Gem: " .. gem_name,
-    placeholder = "Choose how to open...",
-    items = open_items,
-  })
-  if not action then
-    return
-  end
+    local gem_path, path_err = gems.resolve_gem_path(root, gem_name, opts)
+    if not gem_path then
+      notify_error("Rails: Open Gem Source (" .. gem_name .. ")", path_err)
+    else
+      local open_items = {
+        { id = "editor", title = "Open in editor (" .. editor_label .. ")", subtitle = gem_path, icon = "code" },
+        { id = "shell", title = "Open shell in gem directory", subtitle = gem_path, icon = "terminal" },
+        { id = "copy", title = "Copy gem path to clipboard", subtitle = gem_path, icon = "folder" },
+      }
+      for _, readme in ipairs({ "README.md", "README.rdoc", "README" }) do
+        if project.file_exists(gem_path .. "/" .. readme) then
+          open_items[#open_items + 1] = {
+            id = "leaf:" .. gem_path .. "/" .. readme,
+            title = "Read " .. readme .. " in leaf",
+            subtitle = gem_path .. "/" .. readme,
+            icon = "document",
+          }
+          break
+        end
+      end
+      open_items[#open_items + 1] = {
+        id = "__back__",
+        title = "← Back to Gems",
+        subtitle = "Or press Escape to go back",
+        icon = "package",
+        detail = "Esc",
+      }
 
-  if action == "editor" then
-    open_file(ctx, root, gem_path, opts, { cwd = gem_path })
-  elseif action == "shell" then
-    open_split(ctx, root, opts, { cwd = gem_path, label = gem_name })
-  elseif action == "copy" then
-    runner.copy_to_clipboard(gem_path)
-  elseif action:sub(1, 5) == "leaf:" then
-    open_file(ctx, root, action:sub(6), opts, { cwd = gem_path, mode = "leaf" })
+      local action, why = rex.ui.pick({
+        title = "Gem: " .. gem_name,
+        placeholder = "Choose how to open... (Esc to go back)",
+        items = open_items,
+      })
+      if not action then
+        if why ~= nil and why ~= "cancelled" then
+          return
+        end
+      elseif action == "__back__" then
+        -- loop returns to gem list
+      elseif action == "editor" then
+        open_file(ctx, root, gem_path, opts, { cwd = gem_path })
+        return
+      elseif action == "shell" then
+        open_split(ctx, root, opts, { cwd = gem_path, label = gem_name })
+        return
+      elseif action == "copy" then
+        runner.copy_to_clipboard(gem_path)
+        return
+      elseif action:sub(1, 5) == "leaf:" then
+        open_file(ctx, root, action:sub(6), opts, { cwd = gem_path, mode = "leaf" })
+        return
+      end
+    end
   end
 end
 

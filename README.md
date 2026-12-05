@@ -101,23 +101,31 @@ Focused Rex pane (inside any Rails repo or Git worktree)
 ```lua
 -- ~/.config/rex/init.lua
 amber.setup({
-  {
-    "ken3ypa/rex-rails",
-    opts = {
-      keybindings = {
-        rails_schema = "ctrl+b>r>s",
-        rails_schema_columns = "ctrl+b>r>c",
-        rails_related = "ctrl+b>r>j",
-        rails_migrations = "ctrl+b>r>m",
-        rails_rspec_related = "ctrl+b>r>t",
-        rails_rspec_file = "ctrl+b>r>p",
-        rails_rspec_failed = "ctrl+b>r>f",
-        rails_gem_source = "ctrl+b>r>g",
-        rails_run = "ctrl+b>r>r",
+  plugins = {
+    {
+      "ken3ypa/rex-rails",
+      opts = {
+        keybindings = {
+          rails_schema = "ctrl+b>r>s",
+          rails_schema_columns = "ctrl+b>r>c",
+          rails_related = "ctrl+b>r>j",
+          rails_migrations = "ctrl+b>r>m",
+          rails_rspec_related = "ctrl+b>r>t",
+          rails_rspec_file = "ctrl+b>r>p",
+          rails_rspec_failed = "ctrl+b>r>f",
+          rails_gem_source = "ctrl+b>r>g",
+          rails_run = "ctrl+b>r>r",
+        },
       },
     },
   },
 })
+```
+
+Then install and reload:
+
+```sh
+amber install ken3ypa/rex-rails
 ```
 
 ### With [lazy.rex](https://github.com/TaterDoge/lazy.rex)
