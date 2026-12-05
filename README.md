@@ -10,6 +10,12 @@
 [![Lua 5.1](https://img.shields.io/badge/Lua-5.1-2C2D72?style=for-the-badge&logo=lua&logoColor=white)](https://www.superlogical.com/rex/docs/reference/lua)
 [![License: MIT](https://img.shields.io/github/license/ken3ypa/rex-rails?style=for-the-badge)](LICENSE)
 
+<br /><br />
+
+<img src="assets/demo.gif" alt="rex-rails workflow demo: Schema Inspector with bidirectional FK jump and Markdown copy, Jump to Related, and Related RSpec Split" width="900" />
+
+<sub><i>Demo: Schema Inspector &amp; bidirectional FK jump → Markdown copy for AI agents → Jump to Related → Related RSpec split pane</i></sub>
+
 </div>
 
 ---
