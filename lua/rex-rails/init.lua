@@ -25,13 +25,14 @@ end
 local function inspect_table(ctx, root, tbl, opts)
   local items = {}
 
+  local editor_label = opts.editor or os.getenv("EDITOR") or "vim"
   local models = project.model_candidates(root, tbl.name)
   for i = 1, #models do
     local rel = models[i]:sub(#root + 2)
     items[#items + 1] = {
       id = "model:" .. models[i],
       title = "Open model: " .. rel,
-      subtitle = "Opens in a split pane with " .. (opts.editor or os.getenv("EDITOR") or "nvim"),
+      subtitle = "Opens in a split pane with " .. editor_label,
       icon = "code",
       detail = "model",
     }
@@ -324,7 +325,7 @@ local function action_gem_source(ctx, opts)
   end
 
   local open_items = {
-    { id = "editor", title = "Open in editor (" .. (opts.editor or os.getenv("EDITOR") or "nvim") .. ")", subtitle = gem_path, icon = "code" },
+    { id = "editor", title = "Open in editor (" .. (opts.editor or os.getenv("EDITOR") or "vim") .. ")", subtitle = gem_path, icon = "code" },
     { id = "shell", title = "Open shell in gem directory", subtitle = gem_path, icon = "terminal" },
     { id = "copy", title = "Copy gem path to clipboard", subtitle = gem_path, icon = "folder" },
   }

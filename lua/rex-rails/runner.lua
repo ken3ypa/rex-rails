@@ -51,6 +51,28 @@ function M.open_split(ctx, opts)
   })
 end
 
+local function resolve_editor(preferred, shell)
+  if type(preferred) == "string" and preferred ~= "" then
+    return preferred
+  end
+  local env_ed = os.getenv("EDITOR") or os.getenv("VISUAL")
+  if type(env_ed) == "string" and env_ed ~= "" then
+    return env_ed
+  end
+  shell = shell or os.getenv("SHELL") or "/bin/zsh"
+  for _, cand in ipairs({ "nvim", "vim", "hx", "vi" }) do
+    local res = rex.exec({ shell, "-lc", "command -v " .. cand }, { stdout = false, stderr = false, timeout = 2 })
+    if res and res.ok then
+      return cand
+    end
+  end
+  return "vi"
+end
+
+function M.resolve_editor(preferred, shell)
+  return resolve_editor(preferred, shell)
+end
+
 ---Open a file (optionally at a specific line number) in a split pane using $EDITOR or leaf.
 ---@param ctx table
 ---@param opts { cwd: string, file: string, line?: integer, mode?: "editor"|"leaf", editor?: string, shell?: string }
@@ -60,14 +82,16 @@ function M.open_file(ctx, opts)
   if opts.mode == "leaf" then
     cmd = "leaf open " .. shell_quote(opts.file)
   else
-    local editor = opts.editor or os.getenv("EDITOR") or "nvim"
+    local editor = resolve_editor(opts.editor, opts.shell)
     local base = editor:match("([^/%s]+)$") or editor
-    if opts.line and (base == "nvim" or base == "vim" or base == "vi") then
+    if base == "code" or base == "cursor" then
+      local target = opts.line and (opts.file .. ":" .. tostring(opts.line)) or opts.file
+      rex.exec({ editor, "-g", target }, { cwd = opts.cwd, stdout = false, stderr = false, timeout = 5 })
+      return
+    elseif opts.line and (base == "nvim" or base == "vim" or base == "vi") then
       cmd = editor .. " +" .. tostring(opts.line) .. " " .. shell_quote(opts.file)
     elseif opts.line and (base == "hx" or base == "helix") then
       cmd = editor .. " " .. shell_quote(opts.file .. ":" .. tostring(opts.line))
-    elseif opts.line and base == "code" then
-      cmd = editor .. " -g " .. shell_quote(opts.file .. ":" .. tostring(opts.line))
     else
       cmd = editor .. " " .. shell_quote(opts.file)
     end
