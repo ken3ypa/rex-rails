@@ -186,27 +186,28 @@ end
 ---@return string? rails_root
 ---@return string? cwd
 ---@return string? err
+---@return boolean? from_sibling
 function M.current_rails_root(ctx)
   local cwd, err = block_cwd(nil)
   if cwd then
     local root = M.find_rails_root(cwd)
     if root then
-      return root, cwd, nil
+      return root, cwd, nil, false
     end
   end
 
   local sibling_root, sibling_cwd = sibling_rails_root(ctx)
   if sibling_root then
-    return sibling_root, sibling_cwd, nil
+    return sibling_root, sibling_cwd, nil, true
   end
 
   if cwd then
-    return nil, cwd, "Not inside a Rails project (no Gemfile + config/application.rb above " .. cwd .. ")."
+    return nil, cwd, "Not inside a Rails project (no Gemfile + config/application.rb above " .. cwd .. ").", false
   end
   if err then
-    return nil, nil, "Could not read pane working directory: " .. tostring(err)
+    return nil, nil, "Could not read pane working directory: " .. tostring(err), false
   end
-  return nil, nil, "Pane has no reported working directory."
+  return nil, nil, "Pane has no reported working directory.", false
 end
 
 ---Return ordered candidate singular forms for a snake_case Rails identifier.
@@ -365,11 +366,24 @@ end
 ---@return string[]
 function M.list_files(root, rel_dir, suffix)
   local target = rel_dir and rel_dir ~= "" and (root .. "/" .. rel_dir) or root
-  local args = { "find", target, "-type", "f" }
+  local args = {
+    "find",
+    target,
+    "(",
+    "-name", ".git",
+    "-o", "-name", "node_modules",
+    "-o", "-name", "tmp",
+    "-o", "-name", "log",
+    ")",
+    "-prune",
+    "-o",
+    "-type", "f",
+  }
   if suffix and suffix ~= "" then
     args[#args + 1] = "-name"
     args[#args + 1] = "*" .. suffix
   end
+  args[#args + 1] = "-print"
   local res = rex.exec(args, { cwd = root, timeout = 5 })
   if not res or not res.ok or not res.stdout then
     return {}

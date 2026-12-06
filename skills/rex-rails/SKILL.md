@@ -36,6 +36,7 @@ opts = {
   keybindings = {
     rails_schema = "ctrl+b>r>s",
     rails_schema_columns = "ctrl+b>r>c",
+    rails_routes = "ctrl+b>r>u",
     rails_related = "ctrl+b>r>j",
     rails_migrations = "ctrl+b>r>m",
     rails_rspec_related = "ctrl+b>r>t",
@@ -64,3 +65,4 @@ rex config reload
 | Schema Inspector reports no schema found | Neither `db/schema.rb` nor `db/structure.sql` exists in the detected Rails root | Check focused pane `cwd` is inside a Rails app / worktree with `db/` |
 | GUI editor leaves an empty terminal split | Editor binary name not recognized as GUI (`code`, `code-insiders`, `cursor`, `zed`, `subl`) | Use one of the recognized binaries or wrap in a terminal editor |
 | `rex config check` fails with Lua error | Lua 5.2+ syntax or missing `package.path` entry | Ensure `plugins/rex-rails/lua/?/init.lua` is in `package.path` |
+| Project runs Rails/RSpec inside Docker Compose | Default `bin/rails` / `bundle exec rspec` runs on host | Configure `projects = { ["~/path/to/app"] = { rails_cmd = "docker compose exec web bin/rails", bundle_cmd = "docker compose exec web bundle", rspec_cmd = "docker compose exec web bundle exec rspec" } }` in `opts` |

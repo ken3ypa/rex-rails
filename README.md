@@ -16,13 +16,14 @@ Every action registers under the Rails category in Cmd+Shift+P. Press Esc in sub
 
 | Action | ID | Description |
 | --- | --- | --- |
-| Rails: Schema Inspector… | `rails_schema` | Parses `db/schema.rb`, `db/structure.sql` (MySQL and PostgreSQL), and Rails 7/8 multi-DB schemas with bidirectional FK jumps, table migration lookup, and Markdown copy. |
+| Rails: Schema Inspector… | `rails_schema` | Parses `db/schema.rb`, `db/structure.sql` (MySQL and PostgreSQL), and Rails 7/8 multi-DB schemas with on-demand model `enum`/association lookup, bidirectional jumps, table migration lookup, and Markdown copy. |
 | Rails: Search Columns… | `rails_schema_columns` | Fuzzy-searches `table.column` names and comments across all tables and opens the matching table inspector. |
+| Rails: Search Routes… | `rails_routes` | Fuzzy-searches cached `rails routes` output (invalidated on `config/routes*` changes) and jumps directly to the controller `def <action>` line or runs matching specs. |
 | Rails: Jump to Related… | `rails_related` | Switches between Model, Controller, Specs, Factory, Serializer/Policy/Form, Views, and Schema (modified files sorted first). |
-| Rails: Migrations… | `rails_migrations` | Lists `db/migrate/*.rb` newest-first, marks pending migrations without booting Rails, and runs `db:migrate`, `up`, `down`, `redo`, or `test:prepare` in a split. |
-| Rails: Run Related RSpec… | `rails_rspec_related` | Maps working-tree (`git status`) and branch-diff (`main...HEAD`) files to matching specs (including views, factories, and Packwerk packs) and runs them in a split. |
+| Rails: Migrations… | `rails_migrations` | Lists `db/migrate/*.rb` newest-first, marks pending and branch-added migrations, supports one-click rollback of branch migrations, and runs `db:migrate`, `up`, `down`, `redo`, `status`, or `test:prepare`. |
+| Rails: Run Related RSpec… | `rails_rspec_related` | Maps working-tree (`git status`) and branch-diff (`main...HEAD`) files to matching specs (including views, factories, monorepos, and Packwerk packs) and runs them in a split. |
 | Rails: Run RSpec File… | `rails_rspec_file` | Fuzzy-searches `spec/**/*_spec.rb` (and `packs/`) or reruns the last RSpec command. |
-| Rails: Rerun Failed RSpec | `rails_rspec_failed` | Runs `bundle exec rspec --only-failures` in a split pane. |
+| Rails: Rerun Failed RSpec | `rails_rspec_failed` | Lists failed examples from the tab's `rspec` pane output or `.rspec_status` / `spec/examples.txt` to rerun a single example or jump to its line (or runs `--only-failures` immediately when none are cached). |
 | Rails: Open Gem Source… | `rails_gem_source` | Parses `Gemfile.lock`, caches `bundle info --path`, and opens the gem in your editor, a shell split, or [leaf](https://github.com/DeepanshuMishraa/leaf) (README). |
 | Rails: Run Anything… | `rails_run` | Opens `rails c`, `rails routes -g`, `db:migrate*`, `db:test:prepare`, diff-only `rubocop`, or `bin/dev` in a split. |
 
@@ -30,11 +31,11 @@ Every action registers under the Rails category in Cmd+Shift+P. Press Esc in sub
 
 The Lua parser reads `db/schema.rb`, `db/structure.sql`, and multi-DB files (`queue_schema.rb`, `cache_schema.rb`, etc.) without booting Rails:
 
-- ActiveRecord DSL: implicit primary keys, indexes, foreign key column inference, and lambda defaults.
-- MySQL DDL: `CREATE TABLE`, `KEY` / `UNIQUE KEY` / `FULLTEXT KEY`, foreign key constraints, and table/column comments.
-- PostgreSQL DDL: `CREATE TABLE`, `CREATE [UNIQUE] INDEX` (including expression indexes), multi-line `ALTER TABLE` constraints, and `COMMENT ON`.
+- ActiveRecord DSL: implicit and composite primary keys (`primary_key: [...]`), multi-line definitions, `t.timestamps`, indexes, foreign key column inference, and lambda defaults.
+- MySQL DDL: `CREATE TABLE`, `KEY` / `UNIQUE KEY` / `FULLTEXT KEY`, foreign key constraints, and table/column comments (case-insensitive).
+- PostgreSQL DDL: `CREATE TABLE` (including inline constraints), `CREATE [UNIQUE] INDEX` (including expression indexes), multi-line and multi-constraint `ALTER TABLE`, and `COMMENT ON`.
 
-From a table view, you can search by table name or Japanese/English comment, jump to the model file or exact DDL line, preview the schema in leaf, find migrations referencing the table, or copy the schema (alone or with directly referenced FK tables) as Markdown. Selecting any FK or Referenced by row jumps to that table and pushes the previous table onto a Back stack.
+From a table view, you can search by table name or Japanese/English comment, inspect on-demand `enum` values and model associations (`belongs_to`/`has_many`/`has_one` even without DB foreign keys), reload the schema cache, jump to the model file or exact DDL line, preview the schema in leaf, find migrations referencing the table, or copy the schema (alone or with directly related tables) as Markdown. Selecting any FK, Referenced by, or model association row jumps to that table and pushes the previous table onto a Back stack. When any picker exceeds 2,000 items, rex-rails displays the truncation count and offers a `Filter all N items…` prompt to narrow across the full dataset.
 
 To keep working inside Git worktrees and coding-agent panes, rex-rails resolves the Rails root from the OS-level foreground or child process cwd first and falls back to OSC 7 pwd.
 
@@ -106,6 +107,12 @@ require("rex-rails").setup({
   -- initialized only in ~/.zshrc, move its setup to ~/.zprofile or set { "-ilc" }.
   shell_args = nil,
 
+  -- Command prefix for Rails commands (defaults to bin/rails or "bundle exec rails").
+  rails_cmd = nil,
+
+  -- Command prefix for Bundler commands (defaults to bin/bundle or "bundle").
+  bundle_cmd = nil,
+
   -- Command prefix for RSpec actions.
   rspec_cmd = "bundle exec rspec",
 
@@ -118,10 +125,21 @@ require("rex-rails").setup({
   -- Reuse an open frex Viewer pane ("Viewer") in the same Rex tab when present.
   frex_viewer = true,
 
+  -- Optional per-project overrides keyed by path prefix or directory name (safe Docker / Compose support).
+  -- projects = {
+  --   ["~/src/docker-rails-app"] = {
+  --     rails_cmd = "docker compose exec web bin/rails",
+  --     bundle_cmd = "docker compose exec web bundle",
+  --     rspec_cmd = "docker compose exec web bundle exec rspec",
+  --     rubocop_cmd = "docker compose exec web bundle exec rubocop",
+  --   },
+  -- },
+
   -- Optional keybindings map: { [action_id] = "<rex key sequence>" }
   keybindings = {
     -- rails_schema = "ctrl+b>r>s",
     -- rails_schema_columns = "ctrl+b>r>c",
+    -- rails_routes = "ctrl+b>r>u",
     -- rails_related = "ctrl+b>r>j",
     -- rails_migrations = "ctrl+b>r>m",
     -- rails_rspec_related = "ctrl+b>r>t",

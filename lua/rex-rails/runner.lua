@@ -9,6 +9,9 @@ local GUI_EDITORS = {
 }
 
 local detected_editor_cache = {}
+local failed_viewer_cache = {}
+local FAILED_VIEWER_TTL_SECONDS = 30
+local TERMINAL = "com.superlogical.terminal"
 
 local function shell_quote(s)
   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
@@ -324,6 +327,10 @@ function M.clear_editor_cache()
   detected_editor_cache = {}
 end
 
+function M.clear_viewer_cache()
+  failed_viewer_cache = {}
+end
+
 ---Build the shell command string for opening a file (optionally at a line) in an editor or leaf.
 ---@param opts { file: string, line?: integer, mode?: "editor"|"leaf", editor?: string, shell?: string, shell_args?: string[] }
 ---@return string cmd
@@ -373,8 +380,14 @@ function M.try_open_in_frex_viewer(ctx, opts)
   if opts.frex_viewer == false then
     return false, nil
   end
-  local viewer_id = M.find_block_by_label(ctx, "Viewer")
+  local viewer_id = find_block_in_window(ctx, function(b)
+    return b.label == "Viewer" and (b.creator_name == nil or b.creator_name == TERMINAL)
+  end)
   if not viewer_id or not is_callable(rex.exec) then
+    return false, nil
+  end
+  local failed_at = failed_viewer_cache[viewer_id]
+  if failed_at and (os.time() - failed_at) < FAILED_VIEWER_TTL_SECONDS then
     return false, nil
   end
   local line_str = opts.line and tostring(opts.line) or ""
@@ -392,11 +405,13 @@ function M.try_open_in_frex_viewer(ctx, opts)
     timeout = 2,
   })
   if res and res.ok and not err then
+    failed_viewer_cache[viewer_id] = nil
     if type(rex.session) == "table" and is_callable(rex.session.focus_block) then
       rex.session.focus_block({ block_id = viewer_id })
     end
     return true, viewer_id
   end
+  failed_viewer_cache[viewer_id] = os.time()
   return false, nil
 end
 
@@ -438,6 +453,58 @@ function M.open_file(ctx, opts)
     shell = opts.shell,
     shell_args = opts.shell_args,
   })
+end
+
+---Capture the tail of a terminal block's screen and scrollback as plain text via Rex's `format`/`blob_read` API.
+---@param block_id string
+---@param max_bytes? integer
+---@return string?
+function M.capture_block_tail(block_id, max_bytes)
+  if type(block_id) ~= "string" or block_id == "" then
+    return nil
+  end
+  if type(rex) ~= "table" or type(rex.block) ~= "table" or not is_callable(rex.block.call) then
+    return nil
+  end
+  local limit = max_bytes or 262144
+  local res, err = rex.block.call(TERMINAL, "format", {
+    block_id = block_id,
+    format = "text",
+    trim = true,
+    unwrap = true,
+    max_bytes = limit,
+  })
+  if err or type(res) ~= "table" or type(res.content) ~= "string" then
+    return nil
+  end
+  if not res.id then
+    return res.content
+  end
+  local chunk, berr = rex.block.call(TERMINAL, "blob_read", {
+    block_id = block_id,
+    id = res.id,
+    offset = #res.content,
+    max_bytes = limit,
+  })
+  if berr or type(chunk) ~= "table" or type(chunk.data) ~= "string" then
+    return res.content
+  end
+  if chunk.eof then
+    return res.content .. chunk.data
+  end
+  if type(chunk.total) == "number" and chunk.total > limit then
+    local tail_offset = math.max(0, chunk.total - limit)
+    local tail, terr = rex.block.call(TERMINAL, "blob_read", {
+      block_id = block_id,
+      id = res.id,
+      offset = tail_offset,
+      max_bytes = limit,
+    })
+    if not terr and type(tail) == "table" and type(tail.data) == "string" then
+      return tail.data
+    end
+  end
+  return chunk.data
 end
 
 return M

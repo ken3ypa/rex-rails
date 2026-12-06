@@ -191,18 +191,28 @@ local function extract_ruby_option(line, key)
     end
     return nil
   end
-  -- Lambda default: `-> { "CURRENT_TIMESTAMP" }`
-  if line:sub(pos, pos + 1) == "->" then
-    local brace_open = line:find("{", pos + 2, true)
-    if brace_open then
-      local depth = 0
-      local i = brace_open
-      local len = #line
-      while i <= len do
-        local ch = line:sub(i, i)
-        if ch == "{" then
+  if first == "[" then
+    local depth = 0
+    local quote = nil
+    local i = pos
+    local len = #line
+    while i <= len do
+      local ch = line:sub(i, i)
+      if quote then
+        if ch == "\\" and i < len then
+          i = i + 2
+        elseif ch == quote then
+          quote = nil
+          i = i + 1
+        else
+          i = i + 1
+        end
+      else
+        if ch == '"' or ch == "'" then
+          quote = ch
+        elseif ch == "[" then
           depth = depth + 1
-        elseif ch == "}" then
+        elseif ch == "]" then
           depth = depth - 1
           if depth == 0 then
             return line:sub(pos, i)
@@ -211,9 +221,60 @@ local function extract_ruby_option(line, key)
         i = i + 1
       end
     end
+    return nil
+  end
+  if line:sub(pos, pos + 1) == "->" then
+    local brace_open = line:find("{", pos + 2, true)
+    if brace_open then
+      local depth = 0
+      local quote = nil
+      local i = brace_open
+      local len = #line
+      while i <= len do
+        local ch = line:sub(i, i)
+        if quote then
+          if ch == "\\" and i < len then
+            i = i + 2
+          elseif ch == quote then
+            quote = nil
+            i = i + 1
+          else
+            i = i + 1
+          end
+        else
+          if ch == '"' or ch == "'" then
+            quote = ch
+          elseif ch == "{" then
+            depth = depth + 1
+          elseif ch == "}" then
+            depth = depth - 1
+            if depth == 0 then
+              return line:sub(pos, i)
+            end
+          end
+          i = i + 1
+        end
+      end
+    end
   end
   local bare = line:sub(pos):match("^([^,%s%)]+)")
   return bare
+end
+
+local function parse_ruby_array_items(raw)
+  local out = {}
+  if type(raw) ~= "string" then
+    return out
+  end
+  for item in raw:gmatch('["\']([^"\']+)["\']') do
+    out[#out + 1] = item
+  end
+  if #out == 0 then
+    for sym in raw:gmatch(":([%w_]+)") do
+      out[#out + 1] = sym
+    end
+  end
+  return out
 end
 
 local function escape_md_cell(s)
@@ -250,6 +311,8 @@ local function populate_referenced_by(tables, by_name)
   end
 end
 
+local MAX_EXACT_FP_BYTES = 8 * 1024 * 1024
+
 local function file_fingerprint(path)
   local f = io.open(path, "r")
   if not f then
@@ -257,14 +320,28 @@ local function file_fingerprint(path)
   end
   local size = f:seek("end") or 0
   f:seek("set", 0)
-  local head = f:read(256) or ""
-  local tail = ""
-  if size > 256 then
-    f:seek("set", math.max(0, size - 256))
-    tail = f:read(256) or ""
+  if size <= MAX_EXACT_FP_BYTES then
+    local content = f:read("*a") or ""
+    f:close()
+    return tostring(size) .. "\0" .. content
+  end
+  local h1 = 5381
+  local h2 = 2166136261
+  while true do
+    local chunk = f:read(65536)
+    if not chunk then
+      break
+    end
+    local clen = #chunk
+    h1 = (h1 * 33 + clen) % 2147483647
+    for i = 1, clen, 16 do
+      local b = chunk:byte(i)
+      h1 = (h1 * 33 + b) % 2147483647
+      h2 = (h2 * 16777619 + b) % 2147483647
+    end
   end
   f:close()
-  return tostring(size) .. "\0" .. head .. "\0" .. tail
+  return string.format("%d:%d:%d", size, h1, h2)
 end
 
 local function add_unique_index_entry(tbl, name, cols, unique, line_no)
@@ -274,6 +351,68 @@ local function add_unique_index_entry(tbl, name, cols, unique, line_no)
     unique = unique == true,
     line = line_no,
   }
+end
+
+local function continues_ruby_stmt(s)
+  local stripped = s:gsub("%s+$", "")
+  return stripped:sub(-1) == "," or stripped:sub(-1) == "\\"
+end
+
+local function process_schema_rb_table_stmt(current, current_pk_set, stmt, stmt_line)
+  local idx_cols = stmt:match("^%s*t%.index%s+%[(.-)%]")
+  local idx_single = not idx_cols and stmt:match('^%s*t%.index%s+["\']([^"\']+)["\']') or nil
+  if idx_cols or idx_single then
+    local cols = {}
+    if idx_cols then
+      for c in idx_cols:gmatch('["\']([^"\']+)["\']') do
+        cols[#cols + 1] = c
+      end
+    else
+      cols[1] = idx_single
+    end
+    add_unique_index_entry(
+      current,
+      extract_ruby_option(stmt, "name") or ("idx_" .. table.concat(cols, "_")),
+      cols,
+      stmt:find("unique:%s*true") ~= nil,
+      stmt_line
+    )
+    return
+  end
+
+  if stmt:match("^%s*t%.timestamps%s*$") or stmt:match("^%s*t%.timestamps[%s%(]") then
+    local nullable = stmt:find("null:%s*false") == nil
+    current.columns[#current.columns + 1] = {
+      name = "created_at",
+      type = "datetime",
+      nullable = nullable,
+      default = nil,
+      comment = nil,
+    }
+    current.columns[#current.columns + 1] = {
+      name = "updated_at",
+      type = "datetime",
+      nullable = nullable,
+      default = nil,
+      comment = nil,
+    }
+    return
+  end
+
+  local col_type, col_name = stmt:match('^%s*t%.([%w_]+)%s+"([^"]+)"')
+  if not col_type then
+    col_type, col_name = stmt:match("^%s*t%.([%w_]+)%s+'([^']+)'")
+  end
+  if col_type and col_name and col_type ~= "index" and col_type ~= "check_constraint" then
+    current.columns[#current.columns + 1] = {
+      name = col_name,
+      type = col_type,
+      nullable = stmt:find("null:%s*false") == nil,
+      default = extract_ruby_option(stmt, "default"),
+      comment = extract_ruby_option(stmt, "comment"),
+      primary_key = current_pk_set and current_pk_set[col_name] == true or nil,
+    }
+  end
 end
 
 ---Parse Rails `db/schema.rb` into structured tables, columns, indexes, foreign keys, and reverse refs.
@@ -289,124 +428,151 @@ function M.parse_schema_rb(path)
   local tables = {}
   local by_name = {}
   local current = nil
+  local current_pk_set = nil
+  local current_pk_list = nil
+  local pending_stmt = nil
+  local pending_line = nil
   local line_no = 0
+
+  local function flush_top_level(stmt, stmt_line)
+    local tname = stmt:match('^%s*create_table%s+"([^"]+)"')
+      or stmt:match("^%s*create_table%s+'([^']+)'")
+    if tname then
+      local id_opt = extract_ruby_option(stmt, "id")
+      local pk_opt = extract_ruby_option(stmt, "primary_key")
+      local cols = {}
+      current_pk_set = nil
+      current_pk_list = nil
+
+      if pk_opt and pk_opt:match("^%[") then
+        local pk_cols = parse_ruby_array_items(pk_opt)
+        if #pk_cols > 0 then
+          current_pk_set = {}
+          current_pk_list = pk_cols
+          for i = 1, #pk_cols do
+            current_pk_set[pk_cols[i]] = true
+          end
+        end
+      elseif id_opt ~= "false" then
+        local id_type = "bigint"
+        if id_opt and id_opt ~= "" then
+          id_type = id_opt:gsub("^:", "")
+        end
+        local pk_name = (pk_opt and pk_opt ~= "") and pk_opt or "id"
+        cols[1] = {
+          name = pk_name,
+          type = id_type,
+          nullable = false,
+          default = nil,
+          comment = nil,
+          primary_key = true,
+          implicit = true,
+        }
+      end
+      current = {
+        name = tname,
+        comment = extract_ruby_option(stmt, "comment"),
+        line = stmt_line,
+        source = path,
+        columns = cols,
+        indexes = {},
+        foreign_keys = {},
+        referenced_by = {},
+      }
+      tables[#tables + 1] = current
+      by_name[tname] = current
+      return
+    end
+
+    local fk_from, fk_to = stmt:match('^%s*add_foreign_key%s+["\']([^"\']+)["\'],%s*["\']([^"\']+)["\']')
+    if fk_from and fk_to and by_name[fk_from] then
+      local fk_col = extract_ruby_option(stmt, "column")
+      if not fk_col or fk_col == "" then
+        fk_col = project.singularize(fk_to) .. "_id"
+      end
+      by_name[fk_from].foreign_keys[#by_name[fk_from].foreign_keys + 1] = {
+        to_table = fk_to,
+        column = fk_col,
+        line = stmt_line,
+      }
+      return
+    end
+
+    local idx_tbl, idx_cols_bracket = stmt:match('^%s*add_index%s+["\']([^"\']+)["\'],%s*%[(.-)%]')
+    local idx_single_col = nil
+    if not idx_tbl then
+      idx_tbl, idx_single_col = stmt:match('^%s*add_index%s+["\']([^"\']+)["\'],%s*["\']([^"\']+)["\']')
+    end
+    if idx_tbl and by_name[idx_tbl] then
+      local cols = {}
+      if idx_cols_bracket then
+        for c in idx_cols_bracket:gmatch('["\']([^"\']+)["\']') do
+          cols[#cols + 1] = c
+        end
+      elseif idx_single_col then
+        cols[1] = idx_single_col
+      end
+      if #cols > 0 then
+        add_unique_index_entry(
+          by_name[idx_tbl],
+          extract_ruby_option(stmt, "name") or ("idx_" .. table.concat(cols, "_")),
+          cols,
+          stmt:find("unique:%s*true") ~= nil,
+          stmt_line
+        )
+      end
+    end
+  end
 
   for line in f:lines() do
     line_no = line_no + 1
     if not current then
-      local tname = line:match('^%s*create_table%s+"([^"]+)"')
-        or line:match("^%s*create_table%s+'([^']+)'")
-      if tname then
-        local id_opt = extract_ruby_option(line, "id")
-        local pk_opt = extract_ruby_option(line, "primary_key")
-        local cols = {}
-        if id_opt ~= "false" then
-          local id_type = "bigint"
-          if id_opt and id_opt ~= "" then
-            id_type = id_opt:gsub("^:", "")
-          end
-          local pk_name = (pk_opt and pk_opt ~= "" and not pk_opt:match("^%[")) and pk_opt or "id"
-          cols[1] = {
-            name = pk_name,
-            type = id_type,
-            nullable = false,
-            default = nil,
-            comment = nil,
-            primary_key = true,
-            implicit = true,
-          }
+      if pending_stmt then
+        pending_stmt = pending_stmt .. " " .. trim(line)
+        if not continues_ruby_stmt(line) then
+          flush_top_level(pending_stmt, pending_line)
+          pending_stmt = nil
+          pending_line = nil
         end
-        current = {
-          name = tname,
-          comment = extract_ruby_option(line, "comment"),
-          line = line_no,
-          source = path,
-          columns = cols,
-          indexes = {},
-          foreign_keys = {},
-          referenced_by = {},
-        }
-        tables[#tables + 1] = current
-        by_name[tname] = current
+      elseif continues_ruby_stmt(line) and (
+        line:match("^%s*create_table%s+")
+        or line:match("^%s*add_foreign_key%s+")
+        or line:match("^%s*add_index%s+")
+      ) then
+        pending_stmt = line
+        pending_line = line_no
       else
-        -- Standalone `add_foreign_key "from", "to", ...`
-        local fk_from, fk_to = line:match('^%s*add_foreign_key%s+["\']([^"\']+)["\'],%s*["\']([^"\']+)["\']')
-        if fk_from and fk_to and by_name[fk_from] then
-          local fk_col = extract_ruby_option(line, "column")
-          if not fk_col or fk_col == "" then
-            fk_col = project.singularize(fk_to) .. "_id"
-          end
-          by_name[fk_from].foreign_keys[#by_name[fk_from].foreign_keys + 1] = {
-            to_table = fk_to,
-            column = fk_col,
-            line = line_no,
-          }
-        else
-          -- Standalone `add_index "table", ["col1", "col2"], ...` or `add_index "table", "col", ...`
-          local idx_tbl, idx_cols_bracket = line:match('^%s*add_index%s+["\']([^"\']+)["\'],%s*%[(.-)%]')
-          local idx_single_col = nil
-          if not idx_tbl then
-            idx_tbl, idx_single_col = line:match('^%s*add_index%s+["\']([^"\']+)["\'],%s*["\']([^"\']+)["\']')
-          end
-          if idx_tbl and by_name[idx_tbl] then
-            local cols = {}
-            if idx_cols_bracket then
-              for c in idx_cols_bracket:gmatch('["\']([^"\']+)["\']') do
-                cols[#cols + 1] = c
-              end
-            elseif idx_single_col then
-              cols[1] = idx_single_col
-            end
-            if #cols > 0 then
-              add_unique_index_entry(
-                by_name[idx_tbl],
-                extract_ruby_option(line, "name") or ("idx_" .. table.concat(cols, "_")),
-                cols,
-                line:find("unique:%s*true") ~= nil,
-                line_no
-              )
-            end
-          end
-        end
+        flush_top_level(line, line_no)
       end
     else
-      if line:match("^%s*end%s*$") then
-        current = nil
-      else
-        local idx_cols = line:match("^%s*t%.index%s+%[(.-)%]")
-        local idx_single = not idx_cols and line:match('^%s*t%.index%s+["\']([^"\']+)["\']') or nil
-        if idx_cols or idx_single then
-          local cols = {}
-          if idx_cols then
-            for c in idx_cols:gmatch('["\']([^"\']+)["\']') do
-              cols[#cols + 1] = c
-            end
-          else
-            cols[1] = idx_single
-          end
-          add_unique_index_entry(
-            current,
-            extract_ruby_option(line, "name") or ("idx_" .. table.concat(cols, "_")),
-            cols,
-            line:find("unique:%s*true") ~= nil,
-            line_no
-          )
-        else
-          local col_type, col_name = line:match('^%s*t%.([%w_]+)%s+"([^"]+)"')
-          if not col_type then
-            col_type, col_name = line:match("^%s*t%.([%w_]+)%s+'([^']+)'")
-          end
-          if col_type and col_name and col_type ~= "index" and col_type ~= "check_constraint" then
-            current.columns[#current.columns + 1] = {
-              name = col_name,
-              type = col_type,
-              nullable = line:find("null:%s*false") == nil,
-              default = extract_ruby_option(line, "default"),
-              comment = extract_ruby_option(line, "comment"),
-            }
-          end
+      if pending_stmt then
+        pending_stmt = pending_stmt .. " " .. trim(line)
+        if not continues_ruby_stmt(line) then
+          process_schema_rb_table_stmt(current, current_pk_set, pending_stmt, pending_line)
+          pending_stmt = nil
+          pending_line = nil
         end
+      elseif line:match("^%s*end%s*$") then
+        if current_pk_list and #current_pk_list > 0 then
+          add_unique_index_entry(current, "PRIMARY", current_pk_list, true, current.line)
+        end
+        current = nil
+        current_pk_set = nil
+        current_pk_list = nil
+      elseif continues_ruby_stmt(line) and line:match("^%s*t%.") then
+        pending_stmt = line
+        pending_line = line_no
+      else
+        process_schema_rb_table_stmt(current, current_pk_set, line, line_no)
       end
+    end
+  end
+
+  if pending_stmt then
+    if current then
+      process_schema_rb_table_stmt(current, current_pk_set, pending_stmt, pending_line)
+    else
+      flush_top_level(pending_stmt, pending_line)
     end
   end
 
@@ -416,16 +582,55 @@ function M.parse_schema_rb(path)
   return tables, nil
 end
 
-local function parse_pg_alter_clause(tname, clause, by_name, line_no)
-  local tbl = by_name[tname]
-  if not tbl then
-    return
+local function split_top_level_raw(s)
+  local out = {}
+  local depth = 0
+  local quote = nil
+  local start = 1
+  local i = 1
+  local len = #s
+  while i <= len do
+    local ch = s:sub(i, i)
+    if quote then
+      if ch == "\\" and i < len then
+        i = i + 2
+      elseif ch == quote then
+        if quote == "'" and s:sub(i + 1, i + 1) == "'" then
+          i = i + 2
+        else
+          quote = nil
+          i = i + 1
+        end
+      else
+        i = i + 1
+      end
+    else
+      if ch == "'" or ch == '"' or ch == "`" then
+        quote = ch
+      elseif ch == "(" then
+        depth = depth + 1
+      elseif ch == ")" then
+        depth = depth - 1
+      elseif ch == "," and depth == 0 then
+        out[#out + 1] = s:sub(start, i - 1)
+        start = i + 1
+      end
+      i = i + 1
+    end
   end
-  local fk_start = clause:find("FOREIGN%s+KEY")
+  out[#out + 1] = s:sub(start)
+  return out
+end
+
+local function parse_single_alter_part(tbl, part, line_no)
+  local lpart = part:lower()
+
+  local fk_start = lpart:find("foreign%s+key")
   if fk_start then
-    local open_p = clause:find("%(", fk_start)
-    local fk_cols_str = open_p and extract_balanced_parens(clause, open_p) or nil
-    local ref = clause:match("REFERENCES%s+([^%s%(]+)")
+    local open_p = part:find("%(", fk_start)
+    local fk_cols_str = open_p and extract_balanced_parens(part, open_p) or nil
+    local ref_pos = lpart:match("references%s+()")
+    local ref = ref_pos and part:sub(ref_pos):match("^([^%s%(;]+)") or nil
     if fk_cols_str and ref then
       local cols = split_top_level_commas(fk_cols_str)
       tbl.foreign_keys[#tbl.foreign_keys + 1] = {
@@ -437,10 +642,10 @@ local function parse_pg_alter_clause(tname, clause, by_name, line_no)
     return
   end
 
-  local pk_start = clause:find("PRIMARY%s+KEY")
+  local pk_start = lpart:find("primary%s+key")
   if pk_start then
-    local open_p = clause:find("%(", pk_start)
-    local pk_cols_str = open_p and extract_balanced_parens(clause, open_p) or nil
+    local open_p = part:find("%(", pk_start)
+    local pk_cols_str = open_p and extract_balanced_parens(part, open_p) or nil
     if pk_cols_str then
       local cols = split_top_level_commas(pk_cols_str)
       add_unique_index_entry(tbl, "PRIMARY", cols, true, line_no)
@@ -448,13 +653,25 @@ local function parse_pg_alter_clause(tname, clause, by_name, line_no)
     return
   end
 
-  local uq_name, uq_pos = clause:match("ADD%s+CONSTRAINT%s+([^%s]+)%s+UNIQUE%s*()")
-  if uq_name and uq_pos then
-    local open_p = clause:find("%(", uq_pos)
-    local uq_cols_str = open_p and extract_balanced_parens(clause, open_p) or nil
-    if uq_cols_str then
+  local name_pos, uq_pos = lpart:match("add%s+constraint%s+()[^%s]+%s+unique%s*()")
+  if name_pos and uq_pos then
+    local uq_name = part:sub(name_pos):match("^([^%s]+)")
+    local open_p = part:find("%(", uq_pos)
+    local uq_cols_str = open_p and extract_balanced_parens(part, open_p) or nil
+    if uq_name and uq_cols_str then
       add_unique_index_entry(tbl, unquote_sql(uq_name), split_top_level_commas(uq_cols_str), true, line_no)
     end
+  end
+end
+
+local function parse_pg_alter_clause(tname, clause, by_name, line_no)
+  local tbl = by_name[tname]
+  if not tbl then
+    return
+  end
+  local parts = split_top_level_raw(clause)
+  for i = 1, #parts do
+    parse_single_alter_part(tbl, parts[i], line_no)
   end
 end
 
@@ -478,8 +695,8 @@ function M.parse_structure_sql(path)
 
   for line in f:lines() do
     line_no = line_no + 1
+    local lline = line:lower()
     if not current then
-      -- Continue multi-line PostgreSQL `ALTER TABLE ...` statement
       if pending_alter_table then
         pending_alter_buf = pending_alter_buf .. " " .. trim(line)
         if line:find(";", 1, true) then
@@ -489,10 +706,10 @@ function M.parse_structure_sql(path)
           pending_alter_line = nil
         end
       else
-        -- Match MySQL: CREATE TABLE `foo` (  or Postgres: CREATE TABLE public.foo ( / CREATE TABLE "public"."foo" (
-        local raw_name = line:match("^%s*CREATE%s+TABLE%s+IF%s+NOT%s+EXISTS%s+([^%s%(]+)%s*%(")
-          or line:match("^%s*CREATE%s+TABLE%s+([^%s%(]+)%s*%(")
-        if raw_name then
+        local name_pos = lline:match("^%s*create%s+table%s+if%s+not%s+exists%s+()[^%s%(]+%s*%(")
+          or lline:match("^%s*create%s+table%s+()[^%s%(]+%s*%(")
+        if name_pos then
+          local raw_name = line:sub(name_pos):match("^([^%s%(]+)")
           local clean = strip_schema_prefix(raw_name)
           if clean and clean ~= "" then
             current = {
@@ -508,9 +725,10 @@ function M.parse_structure_sql(path)
             tables[#tables + 1] = current
             by_name[clean] = current
           end
-        elseif line:match("^%s*ALTER%s+TABLE%s+") then
-          local alter_target = line:match("^%s*ALTER%s+TABLE%s+ONLY%s+([^%s;]+)")
-            or line:match("^%s*ALTER%s+TABLE%s+([^%s;]+)")
+        elseif lline:match("^%s*alter%s+table%s+") then
+          local target_pos = lline:match("^%s*alter%s+table%s+only%s+()")
+            or lline:match("^%s*alter%s+table%s+()")
+          local alter_target = target_pos and line:sub(target_pos):match("^([^%s;]+)") or nil
           if alter_target then
             local tname = strip_schema_prefix(alter_target)
             if line:find(";", 1, true) then
@@ -521,20 +739,25 @@ function M.parse_structure_sql(path)
               pending_alter_line = line_no
             end
           end
-        elseif line:match("^%s*COMMENT%s+ON%s+TABLE%s+") then
-          local raw_tbl, is_pos = line:match("^%s*COMMENT%s+ON%s+TABLE%s+([^%s]+)%s+IS%s+()")
-          if raw_tbl and is_pos then
+        elseif lline:match("^%s*comment%s+on%s+table%s+") then
+          local tbl_pos, is_pos = lline:match("^%s*comment%s+on%s+table%s+()[^%s]+%s+is%s+()")
+          if tbl_pos and is_pos then
+            local raw_tbl = line:sub(tbl_pos):match("^([^%s]+)")
             local tname = strip_schema_prefix(raw_tbl)
             local txt = extract_sql_string(line, is_pos)
             if tname and by_name[tname] and txt and txt ~= "" then
               by_name[tname].comment = txt
             end
           end
-        elseif line:match("^%s*COMMENT%s+ON%s+COLUMN%s+") then
-          local raw_ref, is_pos = line:match("^%s*COMMENT%s+ON%s+COLUMN%s+([^%s]+)%s+IS%s+()")
-          if raw_ref and is_pos then
+        elseif lline:match("^%s*comment%s+on%s+column%s+") then
+          local ref_pos, is_pos = lline:match("^%s*comment%s+on%s+column%s+()[^%s]+%s+is%s+()")
+          if ref_pos and is_pos then
+            local raw_ref = line:sub(ref_pos):match("^([^%s]+)")
             local txt = extract_sql_string(line, is_pos)
-            local prefix, raw_col = raw_ref:match("^(.+)%.([^%.]+)$")
+            local prefix, raw_col = nil, nil
+            if raw_ref then
+              prefix, raw_col = raw_ref:match("^(.+)%.([^%.]+)$")
+            end
             if prefix and raw_col and txt and txt ~= "" then
               local tname = strip_schema_prefix(prefix)
               local cname = unquote_sql(raw_col)
@@ -550,24 +773,39 @@ function M.parse_structure_sql(path)
             end
           end
         else
-          -- PostgreSQL standalone CREATE [UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] name ON [ONLY] [public.]table ... (cols);
           local is_unique = false
-          local rest = line:match("^%s*CREATE%s+UNIQUE%s+INDEX%s+(.+)$")
-          if rest then
+          local rest_pos = lline:match("^%s*create%s+unique%s+index%s+()")
+          if rest_pos then
             is_unique = true
           else
-            rest = line:match("^%s*CREATE%s+INDEX%s+(.+)$")
+            rest_pos = lline:match("^%s*create%s+index%s+()")
           end
-          if rest then
-            rest = rest:gsub("^CONCURRENTLY%s+", "")
-            rest = rest:gsub("^IF%s+NOT%s+EXISTS%s+", "")
-            local idx_name, after_on = rest:match("^([^%s]+)%s+ON%s+(.+)$")
-            if idx_name and after_on then
-              after_on = after_on:gsub("^ONLY%s+", "")
+          if rest_pos then
+            local rest = line:sub(rest_pos)
+            local lrest = lline:sub(rest_pos)
+            local skip = lrest:match("^concurrently%s+()")
+            if skip then
+              rest = rest:sub(skip)
+              lrest = lrest:sub(skip)
+            end
+            skip = lrest:match("^if%s+not%s+exists%s+()")
+            if skip then
+              rest = rest:sub(skip)
+              lrest = lrest:sub(skip)
+            end
+            local on_pos = lrest:match("^[^%s]+%s+on%s+()")
+            if on_pos then
+              local idx_name = rest:match("^([^%s]+)")
+              local after_on = rest:sub(on_pos)
+              local lafter_on = lrest:sub(on_pos)
+              local only_skip = lafter_on:match("^only%s+()")
+              if only_skip then
+                after_on = after_on:sub(only_skip)
+              end
               local on_tbl, after_tbl = after_on:match("^([^%s%(]+)(.*)$")
               local open_p = after_tbl and after_tbl:find("%(") or nil
               local cols_str = open_p and extract_balanced_parens(after_tbl, open_p) or nil
-              if on_tbl and cols_str then
+              if idx_name and on_tbl and cols_str then
                 local tname = strip_schema_prefix(on_tbl)
                 if tname and by_name[tname] then
                   local cols = split_top_level_commas(cols_str)
@@ -579,9 +817,8 @@ function M.parse_structure_sql(path)
         end
       end
     else
-      -- Table closing line: `) ENGINE=InnoDB ... COMMENT='...';` or `);`
       if line:match("^%s*%);") or line:match("^%s*%)%s+") or line:match("^%s*%)%s*$") then
-        local cpos = line:match("COMMENT%s*=%s*()")
+        local cpos = lline:match("comment%s*=%s*()")
         local tbl_comment = cpos and extract_sql_string(line, cpos) or nil
         if tbl_comment and tbl_comment ~= "" then
           current.comment = tbl_comment
@@ -589,42 +826,54 @@ function M.parse_structure_sql(path)
         current = nil
       else
         local trimmed = trim(line):gsub(",$", "")
-        if trimmed == "" or trimmed:match("^%-%-") or trimmed:match("^/%*") then
-          -- Skip blank lines and SQL comments
-        elseif trimmed:match("^PRIMARY%s+KEY") then
+        local ltrimmed = trimmed:lower()
+        if trimmed ~= "" and not trimmed:match("^%-%-") and not trimmed:match("^/%*") then
+          if ltrimmed:match("^primary%s+key") then
           local open_p = trimmed:find("%(")
           local cols_str = open_p and extract_balanced_parens(trimmed, open_p) or nil
           if cols_str then
             add_unique_index_entry(current, "PRIMARY", split_top_level_commas(cols_str), true, line_no)
           end
-        elseif trimmed:match("^UNIQUE%s+KEY")
-          or trimmed:match("^UNIQUE%s+INDEX")
-          or trimmed:match("^FULLTEXT%s+KEY")
-          or trimmed:match("^FULLTEXT%s+INDEX")
-          or trimmed:match("^SPATIAL%s+KEY")
-          or trimmed:match("^SPATIAL%s+INDEX")
-          or trimmed:match("^KEY%s+")
-          or trimmed:match("^INDEX%s+")
+        elseif ltrimmed:match("^unique%s+key")
+          or ltrimmed:match("^unique%s+index")
+          or ltrimmed:match("^fulltext%s+key")
+          or ltrimmed:match("^fulltext%s+index")
+          or ltrimmed:match("^spatial%s+key")
+          or ltrimmed:match("^spatial%s+index")
+          or ltrimmed:match("^key%s+")
+          or ltrimmed:match("^index%s+")
         then
-          local is_unique = trimmed:match("^UNIQUE%s+") ~= nil
-          local idx_name, after_name = trimmed:match("[KYEX]+%s+([^%s%(]+)(.*)$")
+          local is_unique = ltrimmed:match("^unique%s+") ~= nil
+          local name_pos = ltrimmed:match("^unique%s+key%s+()")
+            or ltrimmed:match("^unique%s+index%s+()")
+            or ltrimmed:match("^fulltext%s+key%s+()")
+            or ltrimmed:match("^fulltext%s+index%s+()")
+            or ltrimmed:match("^spatial%s+key%s+()")
+            or ltrimmed:match("^spatial%s+index%s+()")
+            or ltrimmed:match("^key%s+()")
+            or ltrimmed:match("^index%s+()")
+          local idx_name, after_name = nil, nil
+          if name_pos then
+            idx_name, after_name = trimmed:sub(name_pos):match("^([^%s%(]+)(.*)$")
+          end
           local open_p = after_name and after_name:find("%(") or nil
           local cols_str = open_p and extract_balanced_parens(after_name, open_p) or nil
           if idx_name and cols_str then
             add_unique_index_entry(current, unquote_sql(idx_name), split_top_level_commas(cols_str), is_unique, line_no)
           end
-        elseif trimmed:match("^UNIQUE%s*%(") then
+        elseif ltrimmed:match("^unique%s*%(") then
           local open_p = trimmed:find("%(")
           local cols_str = open_p and extract_balanced_parens(trimmed, open_p) or nil
           if cols_str then
             local cols = split_top_level_commas(cols_str)
             add_unique_index_entry(current, "unique_" .. table.concat(cols, "_"), cols, true, line_no)
           end
-        elseif trimmed:match("^CONSTRAINT%s+") and trimmed:match("FOREIGN%s+KEY") then
-          local fk_pos = trimmed:find("FOREIGN%s+KEY")
+        elseif (ltrimmed:match("^constraint%s+") or ltrimmed:match("^foreign%s+key")) and ltrimmed:find("foreign%s+key") then
+          local fk_pos = ltrimmed:find("foreign%s+key")
           local open_p = fk_pos and trimmed:find("%(", fk_pos) or nil
           local col_str = open_p and extract_balanced_parens(trimmed, open_p) or nil
-          local ref = trimmed:match("REFERENCES%s+([^%s%(]+)")
+          local ref_pos = ltrimmed:match("references%s+()")
+          local ref = ref_pos and trimmed:sub(ref_pos):match("^([^%s%(]+)") or nil
           if col_str and ref then
             local cols = split_top_level_commas(col_str)
             current.foreign_keys[#current.foreign_keys + 1] = {
@@ -633,8 +882,23 @@ function M.parse_structure_sql(path)
               line = line_no,
             }
           end
-        elseif not trimmed:match("^CONSTRAINT%s+") and not trimmed:match("^CHECK%s*") and not trimmed:match("^FOREIGN%s+KEY") then
-          -- Column line: `col_name` type ... [NOT NULL] [DEFAULT ...] [COMMENT '...']
+        elseif ltrimmed:match("^constraint%s+") and ltrimmed:find("primary%s+key") then
+          local pk_pos = ltrimmed:find("primary%s+key")
+          local open_p = pk_pos and trimmed:find("%(", pk_pos) or nil
+          local cols_str = open_p and extract_balanced_parens(trimmed, open_p) or nil
+          if cols_str then
+            add_unique_index_entry(current, "PRIMARY", split_top_level_commas(cols_str), true, line_no)
+          end
+        elseif ltrimmed:match("^constraint%s+") and ltrimmed:find("unique%s*%(") then
+          local cname_pos = ltrimmed:match("^constraint%s+()")
+          local cname = cname_pos and trimmed:sub(cname_pos):match("^([^%s]+)") or nil
+          local uq_pos = ltrimmed:find("unique%s*%(")
+          local open_p = uq_pos and trimmed:find("%(", uq_pos) or nil
+          local cols_str = open_p and extract_balanced_parens(trimmed, open_p) or nil
+          if cname and cols_str then
+            add_unique_index_entry(current, unquote_sql(cname), split_top_level_commas(cols_str), true, line_no)
+          end
+        elseif not ltrimmed:match("^constraint%s+") and not ltrimmed:match("^check%s*") and not ltrimmed:match("^foreign%s+key") then
           local col_raw, rest = trimmed:match("^(`[^`]+`)%s+(.+)$")
           if not col_raw then
             col_raw, rest = trimmed:match('^("[^"]+")%s+(.+)$')
@@ -643,16 +907,18 @@ function M.parse_structure_sql(path)
             col_raw, rest = trimmed:match("^([%a_][%w_]*)%s+(.+)$")
           end
           if col_raw and rest then
-            local col_type = rest:match("^(character%s+varying%([^%)]+%))")
-              or rest:match("^(character%s+varying)")
-              or rest:match("^(timestamp%s+without%s+time%s+zone)")
-              or rest:match("^(timestamp%s+with%s+time%s+zone)")
-              or rest:match("^(double%s+precision)")
-              or rest:match("^([%w_]+%s*%([^%)]+%))")
-              or rest:match("^([%w_]+)")
-            local cpos = rest:match("COMMENT%s+()")
+            local lrest = rest:lower()
+            local type_end = lrest:match("^character%s+varying%([^%)]+%)()")
+              or lrest:match("^character%s+varying()")
+              or lrest:match("^timestamp%s+without%s+time%s+zone()")
+              or lrest:match("^timestamp%s+with%s+time%s+zone()")
+              or lrest:match("^double%s+precision()")
+              or lrest:match("^[%w_]+%s*%([^%)]+%)()")
+              or lrest:match("^[%w_]+()")
+            local col_type = type_end and rest:sub(1, type_end - 1) or nil
+            local cpos = lrest:match("comment%s+()")
             local col_comment = cpos and extract_sql_string(rest, cpos) or nil
-            local dpos = rest:match("DEFAULT%s+()")
+            local dpos = lrest:match("default%s+()")
             local col_default = nil
             if dpos then
               if rest:sub(dpos, dpos) == "'" then
@@ -664,11 +930,12 @@ function M.parse_structure_sql(path)
             current.columns[#current.columns + 1] = {
               name = unquote_sql(col_raw),
               type = col_type or "unknown",
-              nullable = rest:find("NOT%s+NULL") == nil,
+              nullable = lrest:find("not%s+null") == nil,
               default = col_default,
               comment = col_comment,
             }
           end
+        end
         end
       end
     end
@@ -801,8 +1068,9 @@ end
 
 ---Render a compact Markdown summary of a table (ideal for pasting to an AI coding agent).
 ---@param tbl table
+---@param model_info? { enums?: table<string, table>, associations?: table[] }
 ---@return string
-function M.format_markdown(tbl)
+function M.format_markdown(tbl, model_info)
   local lines = {}
   local header = "## Table `" .. tbl.name .. "`"
   if tbl.comment and tbl.comment ~= "" then
@@ -813,15 +1081,22 @@ function M.format_markdown(tbl)
   lines[#lines + 1] = ""
   lines[#lines + 1] = "| Column | Type | Null | Default | Comment |"
   lines[#lines + 1] = "| --- | --- | --- | --- | --- |"
+  local enums = model_info and model_info.enums or nil
   for i = 1, #tbl.columns do
     local c = tbl.columns[i]
+    local comment = c.comment or ""
+    local enum_info = enums and enums[c.name] or nil
+    if enum_info and enum_info.summary then
+      local enum_txt = "enum: " .. enum_info.summary
+      comment = comment ~= "" and (comment .. " (" .. enum_txt .. ")") or enum_txt
+    end
     lines[#lines + 1] = string.format(
       "| `%s` | `%s` | %s | %s | %s |",
       escape_md_cell(c.name),
       escape_md_cell(c.type),
       c.nullable and "yes" or "NO",
       c.default and ("`" .. escape_md_cell(c.default) .. "`") or "",
-      escape_md_cell(c.comment)
+      escape_md_cell(comment)
     )
   end
   if #tbl.indexes > 0 then
@@ -861,21 +1136,53 @@ function M.format_markdown(tbl)
       )
     end
   end
+  if model_info and model_info.associations and #model_info.associations > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "### Model Associations"
+    for i = 1, #model_info.associations do
+      local a = model_info.associations[i]
+      local suffix = ""
+      if a.polymorphic then
+        suffix = " (polymorphic)"
+      elseif a.through then
+        suffix = " (through :" .. a.through .. ")"
+      elseif a.class_name then
+        suffix = " (class_name: " .. a.class_name .. ")"
+      end
+      lines[#lines + 1] = string.format("- `%s :%s`%s", a.kind, a.name, suffix)
+    end
+  end
   return table.concat(lines, "\n")
 end
 
----Render a table plus all directly referenced FK target tables in one Markdown document.
+---Render a table plus all directly referenced FK / model association target tables in one Markdown document.
 ---@param tbl table
 ---@param by_name table<string, table>
+---@param model_info? { enums?: table<string, table>, associations?: table[] }
 ---@return string
-function M.format_markdown_with_relations(tbl, by_name)
-  local sections = { M.format_markdown(tbl) }
+function M.format_markdown_with_relations(tbl, by_name, model_info)
+  local sections = { M.format_markdown(tbl, model_info) }
   local seen = { [tbl.name] = true }
   for i = 1, #tbl.foreign_keys do
     local target = by_name[tbl.foreign_keys[i].to_table]
     if target and not seen[target.name] then
       seen[target.name] = true
       sections[#sections + 1] = M.format_markdown(target)
+    end
+  end
+  if model_info and model_info.associations then
+    for i = 1, #model_info.associations do
+      local a = model_info.associations[i]
+      if a.target_tables then
+        for j = 1, #a.target_tables do
+          local target = by_name[a.target_tables[j]]
+          if target and not seen[target.name] then
+            seen[target.name] = true
+            sections[#sections + 1] = M.format_markdown(target)
+            break
+          end
+        end
+      end
     end
   end
   return table.concat(sections, "\n\n---\n\n")

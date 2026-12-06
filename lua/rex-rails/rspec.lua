@@ -1,4 +1,5 @@
 local project = require("rex-rails.project")
+local runner = require("rex-rails.runner")
 
 local M = {}
 
@@ -99,17 +100,45 @@ function M.spec_candidates_for_file(rel_path)
   return out
 end
 
-local function parse_porcelain_paths(stdout)
+local function git_prefix(rails_root)
+  local res = rex.exec({ "git", "rev-parse", "--show-prefix" }, {
+    cwd = rails_root,
+    stderr = false,
+    timeout = 3,
+  })
+  if not res or not res.ok or type(res.stdout) ~= "string" then
+    return ""
+  end
+  local prefix = res.stdout:gsub("[\r\n]+$", "")
+  return prefix
+end
+
+local function strip_git_prefix(path, prefix)
+  if not prefix or prefix == "" then
+    return path
+  end
+  local plen = #prefix
+  if path:sub(1, plen) == prefix then
+    return path:sub(plen + 1)
+  end
+  return nil
+end
+
+local function parse_porcelain_paths(stdout, prefix)
   local changed = {}
   local seen = {}
   for line in (stdout or ""):gmatch("[^\r\n]+") do
+    local status = line:sub(1, 2)
     local path = line:sub(4)
-    local renamed = path:match(" -> (.+)$")
-    if renamed then
-      path = renamed
+    if status:find("R", 1, true) or status:find("C", 1, true) then
+      local renamed = path:match(" -> (.+)$")
+      if renamed then
+        path = renamed
+      end
     end
     path = path:gsub('^"', ""):gsub('"$', "")
-    if path ~= "" and not seen[path] then
+    path = strip_git_prefix(path, prefix)
+    if path and path ~= "" and not seen[path] then
       seen[path] = true
       changed[#changed + 1] = path
     end
@@ -151,7 +180,8 @@ function M.find_related_specs(rails_root)
     return {}, {}, "git status exited " .. tostring(res.code)
   end
 
-  local changed = parse_porcelain_paths(res.stdout)
+  local prefix = git_prefix(rails_root)
+  local changed = parse_porcelain_paths(res.stdout, prefix)
   local specs = resolve_existing_specs(rails_root, changed)
   return specs, changed, nil
 end
@@ -197,11 +227,13 @@ function M.find_branch_diff_specs(rails_root, base_ref)
     return {}, {}, base, nil
   end
 
+  local prefix = git_prefix(rails_root)
   local changed = {}
   local seen = {}
   for line in (res.stdout or ""):gmatch("[^\r\n]+") do
     local path = line:gsub('^"', ""):gsub('"$', "")
-    if path ~= "" and not seen[path] then
+    path = strip_git_prefix(path, prefix)
+    if path and path ~= "" and not seen[path] then
       seen[path] = true
       changed[#changed + 1] = path
     end
@@ -225,7 +257,8 @@ function M.find_changed_ruby_files(rails_root)
   if not res.ok then
     return {}, "git status exited " .. tostring(res.code)
   end
-  local changed = parse_porcelain_paths(res.stdout)
+  local prefix = git_prefix(rails_root)
+  local changed = parse_porcelain_paths(res.stdout, prefix)
   local rb_files = {}
   for i = 1, #changed do
     local rel = changed[i]
@@ -258,6 +291,149 @@ end
 
 function M.get_last_command(rails_root)
   return last_run_by_root[rails_root]
+end
+
+local function detect_status_file_path(rails_root)
+  for _, helper in ipairs({ "spec/spec_helper.rb", "spec/rails_helper.rb" }) do
+    local f = io.open(rails_root .. "/" .. helper, "r")
+    if f then
+      local content = f:read("*a") or ""
+      f:close()
+      local configured = content:match('example_status_persistence_file_path%s*=%s*["\']([^"\']+)["\']')
+      if configured and configured ~= "" then
+        local clean = configured:gsub("^%./", "")
+        local abs = clean:sub(1, 1) == "/" and clean or (rails_root .. "/" .. clean)
+        if project.file_exists(abs) then
+          return abs
+        end
+      end
+    end
+  end
+  for _, rel in ipairs({ "spec/examples.txt", ".rspec_status", "tmp/rspec_examples.txt" }) do
+    local abs = rails_root .. "/" .. rel
+    if project.file_exists(abs) then
+      return abs
+    end
+  end
+  return nil
+end
+
+---Parse RSpec's `example_status_persistence_file_path` (e.g. `spec/examples.txt`) for failed examples.
+---@param rails_root string
+---@return table[]
+function M.parse_rspec_status(rails_root)
+  local status_path = detect_status_file_path(rails_root)
+  if not status_path then
+    return {}
+  end
+  local f = io.open(status_path, "r")
+  if not f then
+    return {}
+  end
+  local out = {}
+  local seen = {}
+  for line in f:lines() do
+    local raw_id, status, duration = line:match("^%s*([^|%s]+)%s*|%s*([%w_]+)%s*|%s*([^|]-)%s*|")
+    if raw_id and status == "failed" then
+      local target = raw_id:gsub("^%./", "")
+      if not seen[target] then
+        seen[target] = true
+        local file = target:match("^([^:%[]+)") or target
+        local line_no = tonumber(target:match(":(%d+)$"))
+        out[#out + 1] = {
+          target = target,
+          file = file,
+          line = line_no,
+          duration = duration and duration ~= "" and duration or nil,
+          source = "status",
+        }
+      end
+    end
+  end
+  f:close()
+  return out
+end
+
+---Extract failed examples from the latest `Failed examples:` section of RSpec terminal output.
+---@param text string
+---@return table[]
+function M.parse_failed_output(text)
+  if type(text) ~= "string" or text == "" then
+    return {}
+  end
+  local clean = text:gsub("\27%[[0-9;?]*[A-Za-z]", "")
+  local last_section = nil
+  local search_from = 1
+  while true do
+    local s, e = clean:find("Failed examples:", search_from, true)
+    if not s then
+      break
+    end
+    last_section = e + 1
+    search_from = e + 1
+  end
+  if not last_section then
+    return {}
+  end
+
+  local tail = clean:sub(last_section)
+  local out = {}
+  local seen = {}
+  for line in tail:gmatch("[^\r\n]+") do
+    local raw_target, desc = line:match("^%s*rspec%s+([^%s]+)%s+#%s*(.+)$")
+    if not raw_target then
+      raw_target = line:match("^%s*rspec%s+(%.?/[^%s]+:%d+)%s*$")
+    end
+    if raw_target then
+      local target = raw_target:gsub("^%./", "")
+      if not seen[target] then
+        seen[target] = true
+        local file = target:match("^([^:%[]+)") or target
+        local line_no = tonumber(target:match(":(%d+)$"))
+        out[#out + 1] = {
+          target = target,
+          file = file,
+          line = line_no,
+          description = desc and desc:gsub("%s+$", "") or nil,
+          source = "pane",
+        }
+      end
+    end
+  end
+  return out
+end
+
+---Collect failed RSpec examples from the current tab's `rspec*` pane output and `.rspec_status` / `spec/examples.txt`.
+---@param ctx table
+---@param rails_root string
+---@return table[]
+function M.find_failed_examples(ctx, rails_root)
+  local out = {}
+  local seen = {}
+
+  local rspec_block = runner.find_block_by_label_prefix(ctx, "rspec")
+  if rspec_block then
+    local text = runner.capture_block_tail(rspec_block, 262144)
+    local from_pane = M.parse_failed_output(text)
+    for i = 1, #from_pane do
+      local item = from_pane[i]
+      if not seen[item.target] then
+        seen[item.target] = true
+        out[#out + 1] = item
+      end
+    end
+  end
+
+  local from_status = M.parse_rspec_status(rails_root)
+  for i = 1, #from_status do
+    local item = from_status[i]
+    if not seen[item.target] then
+      seen[item.target] = true
+      out[#out + 1] = item
+    end
+  end
+
+  return out
 end
 
 return M

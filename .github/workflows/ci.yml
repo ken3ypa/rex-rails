@@ -23,5 +23,8 @@ jobs:
           persist-credentials: false
       - name: Install Lua 5.1
         run: sudo apt-get update && sudo apt-get install -y lua5.1
+      - name: Check Lua 5.1 syntax across all files
+        run: |
+          find lua tests -name '*.lua' -print0 | xargs -0 -n1 luac5.1 -p
       - name: Run Lua 5.1 unit tests
         run: lua5.1 tests/unit.lua

@@ -14,7 +14,6 @@ local function ok_exec(cmd)
   assert(r == 0 or r == true, "command failed: " .. cmd)
 end
 
--- Helper to create a temporary fixture directory
 local tmp_base = os.tmpname()
 os.remove(tmp_base)
 ok_exec("mkdir -p "
@@ -29,6 +28,8 @@ ok_exec("mkdir -p "
   .. tmp_base .. "/spec/factories "
   .. tmp_base .. "/packs/payments/app/controllers "
   .. tmp_base .. "/packs/payments/spec/requests")
+
+local function run_all_tests()
 
 local function write_file(path, content)
   local f = assert(io.open(path, "w"))
@@ -293,6 +294,7 @@ for _, name in ipairs({
   "rails_related",
   "rails_migrations",
   "rails_gem_source",
+  "rails_routes",
   "rails_run",
 }) do
   assert(actions[name], "missing action: " .. name)
@@ -343,8 +345,8 @@ do
       end,
     },
   }
-  local root_sib, cwd_sib, err_sib = project.current_rails_root({ block_id = "focused" })
-  assert(root_sib == tmp_base and cwd_sib == tmp_base .. "/spec" and err_sib == nil, tostring(err_sib))
+  local root_sib, cwd_sib, err_sib, sib_flag = project.current_rails_root({ block_id = "focused" })
+  assert(root_sib == tmp_base and cwd_sib == tmp_base .. "/spec" and err_sib == nil and sib_flag == true, tostring(err_sib))
 
   -- 10c. does not leak across windows when no Rails terminal exists in w1
   proc_by_block.sibling_rails = { foreground = { cwd = "/var" } }
@@ -494,7 +496,6 @@ do
   })
   assert(#exec_calls == 0 and #split_calls == 1)
 
-  -- 12d. when Viewer delivery fails (e.g. dead socket or directory), falls back to editor split
   exec_calls, split_calls, focus_calls = {}, {}, {}
   exec_ok = false
   runner.open_file({ block_id = "b_main" }, {
@@ -503,7 +504,494 @@ do
     editor = "nvim",
   })
   assert(#exec_calls == 1 and #focus_calls == 0 and #split_calls == 1)
+
+  exec_calls, split_calls, focus_calls = {}, {}, {}
+  runner.open_file({ block_id = "b_main" }, {
+    cwd = tmp_base,
+    file = tmp_base .. "/app/models/order.rb",
+    editor = "nvim",
+  })
+  assert(#exec_calls == 0 and #split_calls == 1)
+
+  runner.clear_viewer_cache()
+  exec_calls, split_calls, focus_calls = {}, {}, {}
+  exec_ok = true
+  rex.session.list_blocks = function()
+    return {
+      blocks = {
+        { block_id = "b_main", window_id = "w1", placement = "placed", creator_name = "com.superlogical.terminal", label = "shell" },
+        { block_id = "b_browser", window_id = "w1", placement = "placed", creator_name = "com.superlogical.browser", label = "Viewer" },
+      },
+    }
+  end
+  runner.open_file({ block_id = "b_main" }, {
+    cwd = tmp_base,
+    file = tmp_base .. "/app/models/order.rb",
+    editor = "nvim",
+  })
+  assert(#exec_calls == 0 and #split_calls == 1)
 end
 
+do
+  local adv_rb = tmp_base .. "/db/adv_schema.rb"
+  write_file(adv_rb, table.concat({
+    'ActiveRecord::Schema[7.2].define(version: 2026_02_01_000000) do',
+    '  create_table "tenant_items",',
+    '    primary_key: ["tenant_id", "item_id"],',
+    '    comment: "Composite PK table",',
+    '    force: :cascade do |t|',
+    '    t.bigint "tenant_id", null: false',
+    '    t.bigint "item_id", null: false',
+    '    t.string "payload",',
+    '      default: -> { "\'{default}\'" },',
+    '      comment: "JSON payload"',
+    '    t.timestamps null: false',
+    '  end',
+    'end',
+    '',
+  }, "\n"))
+  local adv_tables, adv_err = schema.parse_schema_rb(adv_rb)
+  assert(adv_tables and #adv_tables == 1, tostring(adv_err))
+  local ti = adv_tables[1]
+  assert(ti.name == "tenant_items" and ti.comment == "Composite PK table" and ti.line == 2)
+  assert(#ti.columns == 5)
+  assert(ti.columns[1].name == "tenant_id" and ti.columns[1].primary_key == true)
+  assert(ti.columns[2].name == "item_id" and ti.columns[2].primary_key == true)
+  assert(ti.columns[3].name == "payload" and ti.columns[3].default == '-> { "\'{default}\'" }' and ti.columns[3].comment == "JSON payload")
+  assert(ti.columns[4].name == "created_at" and ti.columns[4].nullable == false)
+  assert(ti.columns[5].name == "updated_at" and ti.columns[5].nullable == false)
+  assert(#ti.indexes == 1 and ti.indexes[1].name == "PRIMARY" and #ti.indexes[1].columns == 2)
+
+  local cache_rb = tmp_base .. "/db/cache_test_schema.rb"
+  local pad = string.rep("# padding line to exceed 256 bytes at head and tail\n", 10)
+  write_file(cache_rb, pad .. 'create_table "widgets" do |t|\n  t.string "alpha"\nend\n' .. pad)
+  schema.clear_cache()
+  local t_before = assert(schema.load_file(cache_rb))
+  assert(t_before[1].columns[2].name == "alpha")
+  write_file(cache_rb, pad .. 'create_table "widgets" do |t|\n  t.string "bravo"\nend\n' .. pad)
+  local t_after = assert(schema.load_file(cache_rb))
+  assert(t_after[1].columns[2].name == "bravo")
+
+  local adv_sql = tmp_base .. "/db/adv_structure.sql"
+  write_file(adv_sql, table.concat({
+    "create table public.accounts (",
+    "  id bigint not null,",
+    "  email character varying(255) not null,",
+    "  constraint accounts_pkey primary key (id),",
+    "  constraint accounts_email_uq unique (email)",
+    ");",
+    "create table public.ledgers (",
+    "  id bigint not null,",
+    "  account_id bigint not null,",
+    "  code varchar(32) not null",
+    ");",
+    "alter table only public.ledgers",
+    "  add constraint ledgers_pkey primary key (id),",
+    "  add constraint fk_ledgers_account foreign key (account_id) references public.accounts(id),",
+    "  add constraint ledgers_code_uq unique (code);",
+    "create unique index idx_accounts_email on public.accounts (email);",
+    "comment on table public.ledgers is 'Ledger entries';",
+    "comment on column public.ledgers.code is 'Account code';",
+    "INSERT INTO schema_migrations (version) VALUES",
+    "('1'),",
+    "('2');",
+    "",
+  }, "\n"))
+  local ltables, lerr = schema.parse_structure_sql(adv_sql)
+  assert(ltables and #ltables == 2, tostring(lerr))
+  local lby = {}
+  for i = 1, #ltables do lby[ltables[i].name] = ltables[i] end
+  assert(#lby.accounts.indexes == 3)
+  assert(#lby.ledgers.indexes == 2)
+  assert(#lby.ledgers.foreign_keys == 1 and lby.ledgers.foreign_keys[1].to_table == "accounts")
+  assert(lby.ledgers.comment == "Ledger entries")
+  assert(lby.ledgers.columns[3].comment == "Account code")
+
+  local sql_tables2 = assert(schema.parse_structure_sql(tmp_base .. "/db/structure.sql"))
+  local sql_by2 = {}
+  for i = 1, #sql_tables2 do sql_by2[sql_tables2[i].name] = sql_tables2[i] end
+  assert(sql_by2.orders.indexes[2].name == "idx_orders_user_id")
+end
+
+do
+  local mono_root = tmp_base
+  rex = {
+    exec = function(argv, _)
+      if argv[1] == "git" and argv[2] == "rev-parse" and argv[3] == "--show-prefix" then
+        return { ok = true, stdout = "apps/backend/\n", stderr = "" }, nil
+      elseif argv[1] == "git" and argv[4] == "status" then
+        return {
+          ok = true,
+          stdout = table.concat({
+            " M apps/backend/app/models/order.rb",
+            "R  apps/backend/app/models/old.rb -> apps/backend/app/controllers/orders_controller.rb",
+            " M apps/frontend/src/app.ts",
+          }, "\n") .. "\n",
+          stderr = "",
+        }, nil
+      elseif argv[1] == "git" and argv[4] == "diff" then
+        return {
+          ok = true,
+          stdout = "apps/backend/app/models/order.rb\napps/frontend/README.md\n",
+          stderr = "",
+        }, nil
+      end
+      return { ok = false, code = 1, stdout = "", stderr = "" }, nil
+    end,
+  }
+  local wt_specs, wt_changed, wt_err = rspec.find_related_specs(mono_root)
+  assert(wt_err == nil)
+  assert(#wt_changed == 2 and wt_changed[1] == "app/models/order.rb" and wt_changed[2] == "app/controllers/orders_controller.rb")
+  assert(#wt_specs >= 2)
+
+  local br_specs, br_changed = rspec.find_branch_diff_specs(mono_root, "origin/main")
+  assert(#br_changed == 1 and br_changed[1] == "app/models/order.rb")
+  assert(#br_specs == 1 and br_specs[1] == "spec/models/order_spec.rb")
+
+  local rb_changed, rb_err = rspec.find_changed_ruby_files(mono_root)
+  assert(rb_err == nil and #rb_changed == 2)
+end
+
+do
+  local short_dir = tmp_base .. "/short_mig"
+  ok_exec("mkdir -p " .. short_dir .. "/config " .. short_dir .. "/db/migrate")
+  write_file(short_dir .. "/Gemfile", 'gem "rails"\n')
+  write_file(short_dir .. "/config/application.rb", "config.active_record.schema_format = :sql\n")
+  write_file(short_dir .. "/db/structure.sql", "INSERT INTO schema_migrations (version) VALUES\n('1'),\n('2');\n")
+  write_file(short_dir .. "/db/migrate/1_init.rb", "create_table :users\n")
+  write_file(short_dir .. "/db/migrate/3_add_orders.rb", "create_table :orders\n")
+  rex = nil
+  local list, applied = migrations.list(short_dir)
+  assert(applied.mode == "set" and applied.approximate == false)
+  assert(#list == 2 and list[1].version == "3" and list[1].pending == true and list[2].version == "1" and list[2].pending == false)
+
+  local grep_used = false
+  rex = {
+    exec = function(argv, _)
+      if argv[1] == "find" then
+        return { ok = true, stdout = short_dir .. "/db/migrate/1_init.rb\n" .. short_dir .. "/db/migrate/3_add_orders.rb\n" }, nil
+      elseif argv[1] == "grep" then
+        grep_used = true
+        return { ok = true, stdout = "db/migrate/3_add_orders.rb\n" }, nil
+      end
+      return { ok = false, code = 1, stdout = "" }, nil
+    end,
+  }
+  local hits = migrations.find_for_table(short_dir, "orders")
+  assert(grep_used == true and #hits == 1 and hits[1].version == "3")
+end
+
+do
+  local rr = require("rex-rails")
+  local pick_log = {}
+  local pick_answers = {}
+  local input_answers = {}
+  local split_calls = {}
+  local clipboard_text = nil
+
+  local function setup_ui_mock(p_ans, i_ans, extra_exec)
+    pick_log = {}
+    pick_answers = p_ans or {}
+    input_answers = i_ans or {}
+    split_calls = {}
+    clipboard_text = nil
+    local p_idx, i_idx = 0, 0
+    rex = {
+      layout = { block = function(spec) return spec end },
+      block = {
+        call = function(_, method, _)
+          if method == "process" then
+            return { foreground = { cwd = tmp_base } }, nil
+          end
+          return nil, nil
+        end,
+      },
+      exec = function(argv, opts)
+        if argv[1] == "/usr/bin/pbcopy" or argv[1] == "pbcopy" then
+          clipboard_text = opts and opts.stdin or ""
+          return { ok = true, stdout = "", stderr = "" }, nil
+        end
+        if extra_exec then
+          local r, e = extra_exec(argv, opts)
+          if r ~= nil or e ~= nil then
+            return r, e
+          end
+        end
+        return { ok = false, code = 1, stdout = "", stderr = "" }, nil
+      end,
+      session = {
+        list_blocks = function() return { blocks = {} } end,
+        new_split = function(args)
+          split_calls[#split_calls + 1] = args
+          return { block_id = "b_new" }, nil
+        end,
+      },
+      ui = {
+        pick = function(spec)
+          pick_log[#pick_log + 1] = spec
+          p_idx = p_idx + 1
+          local ans = pick_answers[p_idx]
+          if type(ans) == "table" then
+            return ans[1], ans[2]
+          end
+          return ans, nil
+        end,
+        input = function(_)
+          i_idx = i_idx + 1
+          return input_answers[i_idx]
+        end,
+      },
+    }
+  end
+
+  local big_items = {}
+  for i = 1, 10 do
+    big_items[i] = { id = "item_" .. i, title = "entry_" .. i, subtitle = "sub_" .. i }
+  end
+  setup_ui_mock({ "__filter_all__", "item_10" }, { "entry_10" })
+  local chosen = rr.ui.common.pick({ title = "Big List", items = big_items, max_items = 5 })
+  assert(chosen == "item_10")
+  assert(pick_log[1].title:find("showing 5/10", 1, true))
+  assert(pick_log[1].items[1].id == "__filter_all__")
+  assert(pick_log[2].items[1].id == "__clear_filter__")
+  assert(pick_log[2].items[2].id == "item_10")
+
+  write_file(tmp_base .. "/config/application.rb", "# Rails app\n")
+  schema.clear_cache()
+  setup_ui_mock({
+    "__reload_schema__",
+    "orders",
+    "fk:users",
+    { nil, "cancelled" },
+    "copy_md",
+    { nil, "cancelled" },
+    nil,
+  })
+  rr.ui.schema.action_schema({ block_id = "b1" }, { editor = "nvim" })
+  assert(clipboard_text and clipboard_text:find("## Table `orders`", 1, true))
+  assert(pick_log[3].title:find("Schema: orders", 1, true))
+  assert(pick_log[4].title:find("Schema: users", 1, true))
+  assert(pick_log[5].title:find("Schema: orders", 1, true))
+
+  setup_ui_mock({ "rubocop_changed" }, nil, function(argv, _)
+    if argv[1] == "git" and argv[2] == "rev-parse" then
+      return { ok = true, stdout = "\n", stderr = "" }, nil
+    elseif argv[1] == "git" and argv[4] == "status" then
+      return { ok = true, stdout = " M app/models/order.rb\n", stderr = "" }, nil
+    end
+    return nil, nil
+  end)
+  rr.ui.run.action_run_anything({ block_id = "b1" }, { editor = "nvim", rubocop_cmd = "bin/rubocop" })
+  local found_rubocop_sub = false
+  for i = 1, #pick_log[1].items do
+    if pick_log[1].items[i].id == "rubocop_changed" then
+      found_rubocop_sub = pick_log[1].items[i].subtitle:find("bin/rubocop", 1, true) ~= nil
+    end
+  end
+  assert(found_rubocop_sub == true)
+  assert(#split_calls == 1)
+  local run_cmd_argv = split_calls[1].layout.options.command
+  assert(run_cmd_argv[#run_cmd_argv]:find("bin/rubocop 'app/models/order.rb'", 1, true))
+
+  setup_ui_mock({ "__migrate_status__" }, nil, function(argv, _)
+    if argv[1] == "find" then
+      return { ok = true, stdout = tmp_base .. "/db/migrate/20260101000000_create_users.rb\n" }, nil
+    end
+    return nil, nil
+  end)
+  rr.ui.migrations.action_migrations({ block_id = "b1" }, { editor = "nvim" })
+  assert(pick_log[1].title:find("none above schema.rb version", 1, true))
+  assert(#split_calls == 1)
+
+  local model = require("rex-rails.model")
+  local routes = require("rex-rails.routes")
+
+  write_file(tmp_base .. "/app/models/order.rb", table.concat({
+    "class Order < ApplicationRecord",
+    "  belongs_to :buyer, class_name: 'User', foreign_key: :user_id",
+    "  belongs_to :commentable, polymorphic: true",
+    "  has_many :memberships,",
+    "    dependent: :destroy",
+    "  enum :status, {",
+    "    draft: 0,",
+    "    paid: 1,",
+    "    cancelled: 2",
+    "  }",
+    "  enum priority: %i[low normal high]",
+    "end",
+    "",
+  }, "\n"))
+  local m_info = model.inspect_for_table(tmp_base, "orders")
+  assert(m_info.enums.status and m_info.enums.status.summary == "draft(0), paid(1), cancelled(2)")
+  assert(m_info.enums.priority and m_info.enums.priority.summary == "low(0), normal(1), high(2)")
+  assert(#m_info.associations == 3)
+  assert(m_info.associations[1].target_tables[1] == "users")
+  assert(m_info.associations[2].polymorphic == true)
+  assert(m_info.associations[3].target_tables[1] == "memberships")
+
+  local rb_for_md = assert(schema.parse_schema_rb(tmp_base .. "/db/schema.rb"))
+  local rb_map = {}
+  for i = 1, #rb_for_md do rb_map[rb_for_md[i].name] = rb_for_md[i] end
+  rb_map.orders.columns[#rb_map.orders.columns + 1] = { name = "status", type = "integer", nullable = false }
+  local md_with_model = schema.format_markdown(rb_map.orders, m_info)
+  assert(md_with_model:find("enum: draft(0), paid(1), cancelled(2)", 1, true))
+  assert(md_with_model:find("### Model Associations", 1, true))
+  local md_rels_model = schema.format_markdown_with_relations(rb_map.orders, rb_map, m_info)
+  assert(md_rels_model:find("## Table `memberships`", 1, true))
+
+  setup_ui_mock({ "orders", "assoc:3", { nil, "cancelled" }, { nil, "cancelled" }, nil })
+  rr.ui.schema.action_schema({ block_id = "b1" }, { editor = "nvim" })
+  assert(pick_log[2].title:find("Schema: orders", 1, true))
+  assert(pick_log[3].title:find("Schema: memberships", 1, true))
+
+  local bm_exec = function(argv, _)
+    if argv[1] == "find" then
+      return {
+        ok = true,
+        stdout = tmp_base .. "/db/migrate/20260101000000_create_users.rb\n"
+          .. tmp_base .. "/db/migrate/20260102000000_create_orders.rb\n"
+          .. tmp_base .. "/db/migrate/20260103000000_add_status_to_orders.rb\n",
+      }, nil
+    elseif argv[1] == "git" and argv[2] == "rev-parse" and argv[3] == "--verify" then
+      return { ok = true, stdout = "", stderr = "" }, nil
+    elseif argv[1] == "git" and argv[2] == "rev-parse" and argv[3] == "--show-prefix" then
+      return { ok = true, stdout = "\n", stderr = "" }, nil
+    elseif argv[1] == "git" and argv[4] == "diff" then
+      return { ok = true, stdout = "db/migrate/20260102000000_create_orders.rb\n", stderr = "" }, nil
+    elseif argv[1] == "git" and argv[4] == "status" then
+      return { ok = true, stdout = "?? db/migrate/20260103000000_add_status_to_orders.rb\n", stderr = "" }, nil
+    end
+    return nil, nil
+  end
+  setup_ui_mock({ "__rollback_branch__", "__confirm__" }, nil, bm_exec)
+  rr.ui.migrations.action_migrations({ block_id = "b1" }, { editor = "nvim" })
+  assert(#split_calls == 1)
+  local rb_cmd = split_calls[1].layout.options.command
+  assert(rb_cmd[#rb_cmd]:find("db:migrate:down VERSION=20260103000000 && ", 1, true))
+  assert(rb_cmd[#rb_cmd]:find("db:migrate:down VERSION=20260102000000", 1, true))
+
+  local sample_out = table.concat({
+    "Failed examples:",
+    "rspec ./spec/models/old_spec.rb:1 # Old failure",
+    "",
+    "Failed examples:",
+    "\27[31mrspec ./spec/models/order_spec.rb:42\27[0m # Order validates total",
+    "rspec ./spec/requests/orders_spec.rb:15 # Orders GET /orders",
+  }, "\n")
+  local parsed_fail = rspec.parse_failed_output(sample_out)
+  assert(#parsed_fail == 2)
+  assert(parsed_fail[1].target == "spec/models/order_spec.rb:42" and parsed_fail[1].line == 42 and parsed_fail[1].description == "Order validates total")
+  assert(parsed_fail[2].target == "spec/requests/orders_spec.rb:15" and parsed_fail[2].line == 15)
+
+  write_file(tmp_base .. "/spec/examples.txt", table.concat({
+    "example_id                           | status | run_time        |",
+    "------------------------------------ | ------ | --------------- |",
+    "./spec/models/order_spec.rb[1:1]     | passed | 0.01 seconds    |",
+    "./spec/models/order_spec.rb[1:2:1]   | failed | 0.12 seconds    |",
+  }, "\n") .. "\n")
+  local status_fails = rspec.parse_rspec_status(tmp_base)
+  assert(#status_fails == 1 and status_fails[1].target == "spec/models/order_spec.rb[1:2:1]" and status_fails[1].file == "spec/models/order_spec.rb")
+
+  setup_ui_mock({ "ex:1", "run" })
+  rex.session.list_blocks = function()
+    return {
+      blocks = {
+        { block_id = "b1", window_id = "w1", placement = "placed", label = "shell" },
+        { block_id = "b_rspec", window_id = "w1", placement = "placed", label = "rspec: order_spec.rb" },
+      },
+    }
+  end
+  rex.block.call = function(_, method, args)
+    if method == "process" then
+      return { foreground = { cwd = tmp_base } }, nil
+    elseif method == "format" and args.block_id == "b_rspec" then
+      return { content = "prefix...", id = 7 }, nil
+    elseif method == "blob_read" and args.id == 7 then
+      if args.offset < 100 then
+        return { id = 7, data = "mid", total = 400000, eof = false }, nil
+      else
+        return { id = 7, data = sample_out, total = 400000, eof = true }, nil
+      end
+    end
+    return nil, nil
+  end
+  rr.ui.rspec.action_rspec_failed({ block_id = "b1" }, { editor = "nvim" })
+  assert(#split_calls == 1)
+  local ex_cmd = split_calls[1].layout.options.command
+  assert(ex_cmd[#ex_cmd]:find("spec/models/order_spec.rb:42", 1, true))
+
+  write_file(tmp_base .. "/config/routes.rb", "Rails.application.routes.draw do\n  resources :orders\nend\n")
+  write_file(tmp_base .. "/app/controllers/orders_controller.rb", table.concat({
+    "class OrdersController < ApplicationController",
+    "  def index",
+    "  end",
+    "",
+    "  def show",
+    "    @order = Order.find(params[:id])",
+    "  end",
+    "end",
+    "",
+  }, "\n"))
+  local routes_stdout = table.concat({
+    "      Prefix Verb   URI Pattern                 Controller#Action",
+    "      orders GET    /orders(.:format)           orders#index",
+    "             POST   /orders(.:format)           orders#create",
+    "       order GET    /orders/:id(.:format)       orders#show",
+    "  sidekiq_web        /sidekiq                    Sidekiq::Web",
+  }, "\n") .. "\n"
+  local parsed_routes = routes.parse_routes_output(routes_stdout)
+  assert(#parsed_routes == 4)
+  assert(parsed_routes[1].prefix == "orders" and parsed_routes[1].verb == "GET" and parsed_routes[1].controller == "orders" and parsed_routes[1].action == "index")
+  assert(parsed_routes[2].prefix == "" and parsed_routes[2].verb == "POST" and parsed_routes[2].action == "create")
+  assert(parsed_routes[3].prefix == "order" and parsed_routes[3].action == "show")
+  assert(parsed_routes[4].uri == "/sidekiq" and parsed_routes[4].target == "Sidekiq::Web")
+
+  local ctrl_hit = routes.find_controller_action(tmp_base, "orders", "show")
+  assert(ctrl_hit and ctrl_hit.rel_path == "app/controllers/orders_controller.rb" and ctrl_hit.line == 5)
+
+  local route_exec_count = 0
+  routes.clear_cache()
+  setup_ui_mock({ "route:3", "open_ctrl" }, nil, function(argv, _)
+    if argv[#argv] and argv[#argv]:find("routes", 1, true) then
+      route_exec_count = route_exec_count + 1
+      return { ok = true, stdout = routes_stdout, stderr = "" }, nil
+    end
+    return nil, nil
+  end)
+  rr.ui.routes.action_routes({ block_id = "b1" }, {
+    editor = "nvim",
+    projects = {
+      [tmp_base] = { rails_cmd = "docker compose exec web bin/rails" },
+    },
+  })
+  assert(route_exec_count == 1)
+  assert(#split_calls == 1)
+  local open_ctrl_cmd = split_calls[1].layout.options.command
+  assert(open_ctrl_cmd[#open_ctrl_cmd]:find("+5", 1, true) and open_ctrl_cmd[#open_ctrl_cmd]:find("orders_controller.rb", 1, true))
+
+  local cached_list, was_cached = routes.load(tmp_base, { rails_cmd = "docker compose exec web bin/rails" })
+  assert(#cached_list == 4 and was_cached == true and route_exec_count == 1)
+
+  write_file(tmp_base .. "/config/routes.rb", "Rails.application.routes.draw do\n  resources :orders, only: [:show]\nend\n")
+  local reloaded_list, was_cached2 = routes.load(tmp_base, { rails_cmd = "docker compose exec web bin/rails" })
+  assert(#reloaded_list == 4 and was_cached2 == false and route_exec_count == 2)
+
+  local resolved = rr.ui.common.resolve_opts({
+    rspec_cmd = "bundle exec rspec",
+    projects = {
+      ["/tmp"] = { rspec_cmd = "short" },
+      [tmp_base] = { rspec_cmd = "docker compose exec web bundle exec rspec", rails_cmd = "docker compose exec web bin/rails", bundle_cmd = "docker compose exec web bundle" },
+    },
+  }, tmp_base)
+  assert(resolved.rspec_cmd == "docker compose exec web bundle exec rspec")
+  assert(resolved.rails_cmd == "docker compose exec web bin/rails")
+  assert(resolved.bundle_cmd == "docker compose exec web bundle")
+end
+end
+
+local ok, run_err = pcall(run_all_tests)
 ok_exec("rm -rf " .. tmp_base)
+if not ok then
+  error(run_err, 0)
+end
 print("ALL REX-RAILS LUA 5.1 UNIT TESTS PASSED.")

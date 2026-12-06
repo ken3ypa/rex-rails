@@ -70,11 +70,12 @@ require("rex-rails").setup({
         "rails_related",
         "rails_migrations",
         "rails_gem_source",
+        "rails_routes",
         "rails_run",
     }
     assert expected.issubset(actions), f"Missing actions: {expected - actions}"
     assert report["bindings"] == 2
-    print("[PASS] all 9 rex-rails actions + keybindings verified via rex config check (0 diagnostics)")
+    print("[PASS] all 10 rex-rails actions + keybindings verified via rex config check (0 diagnostics)")
 
 
 def test_parsers_with_fixtures(rex_bin: str) -> None:
@@ -130,6 +131,8 @@ def test_parsers_with_fixtures(rex_bin: str) -> None:
 
         src = preamble() + f"""
 local schema = require("rex-rails.schema")
+local model = require("rex-rails.model")
+local routes = require("rex-rails.routes")
 local gems = require("rex-rails.gems")
 local migrations = require("rex-rails.migrations")
 local rspec = require("rex-rails.rspec")

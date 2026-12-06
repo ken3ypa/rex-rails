@@ -54,7 +54,12 @@ function M.resolve_gem_path(rails_root, gem_name, opts)
   end
 
   local shell = (opts and opts.shell) or os.getenv("SHELL") or "/bin/zsh"
-  local bundle_bin = project.file_exists(rails_root .. "/bin/bundle") and "bin/bundle" or "bundle"
+  local bundle_bin
+  if opts and type(opts.bundle_cmd) == "string" and opts.bundle_cmd ~= "" then
+    bundle_bin = opts.bundle_cmd
+  else
+    bundle_bin = project.file_exists(rails_root .. "/bin/bundle") and "bin/bundle" or "bundle"
+  end
   local cmd = bundle_bin .. " info --path " .. runner.shell_quote(gem_name)
   local res, err = rex.exec(runner.build_shell_argv(shell, cmd, opts), {
     cwd = rails_root,
