@@ -58,6 +58,7 @@ local function open_file(ctx, root, file, opts, extra)
     line = extra and extra.line or nil,
     mode = extra and extra.mode or nil,
     editor = opts.editor,
+    frex_viewer = opts.frex_viewer,
     shell = opts.shell,
     shell_args = opts.shell_args,
     split_direction = opts.split_direction,
@@ -74,17 +75,24 @@ local function open_split(ctx, root, opts, extra)
     side = (extra and extra.side) or "after",
     focus = extra == nil or extra.focus ~= false,
     keep_open = extra and extra.keep_open or false,
+    reuse_label = extra and extra.reuse_label or false,
+    replace_label_prefix = extra and extra.replace_label_prefix or nil,
     shell = opts.shell,
     shell_args = opts.shell_args,
   })
 end
 
 local function run_rspec_command(ctx, root, cmd, label, opts)
+  local pane_label = label or "rspec"
+  if pane_label:sub(1, 5) ~= "rspec" then
+    pane_label = "rspec: " .. pane_label
+  end
   rspec.set_last_command(root, cmd, label)
   open_split(ctx, root, opts, {
     cmd = cmd,
-    label = label,
+    label = pane_label,
     keep_open = true,
+    replace_label_prefix = "rspec",
   })
 end
 
@@ -366,7 +374,7 @@ local function inspect_table(ctx, root, start_tbl, tables, by_name, opts, allow_
 end
 
 local function action_schema(ctx, opts)
-  local root, _, err = project.current_rails_root()
+  local root, _, err = project.current_rails_root(ctx)
   if not root then
     notify_error("Rails: Schema Inspector", err)
     return
@@ -460,7 +468,7 @@ local function action_schema(ctx, opts)
 end
 
 local function action_schema_columns(ctx, opts)
-  local root, _, err = project.current_rails_root()
+  local root, _, err = project.current_rails_root(ctx)
   if not root then
     notify_error("Rails: Search Columns", err)
     return
@@ -522,7 +530,7 @@ local function action_schema_columns(ctx, opts)
 end
 
 local function action_rspec_related(ctx, opts)
-  local root, _, err = project.current_rails_root()
+  local root, _, err = project.current_rails_root(ctx)
   if not root then
     notify_error("Rails: Run Related RSpec", err)
     return
@@ -651,7 +659,7 @@ local function action_rspec_related(ctx, opts)
 end
 
 local function action_rspec_file(ctx, opts)
-  local root, _, err = project.current_rails_root()
+  local root, _, err = project.current_rails_root(ctx)
   if not root then
     notify_error("Rails: Run RSpec File", err)
     return
@@ -705,7 +713,7 @@ local function action_rspec_file(ctx, opts)
 end
 
 local function action_rspec_failed(ctx, opts)
-  local root, _, err = project.current_rails_root()
+  local root, _, err = project.current_rails_root(ctx)
   if not root then
     notify_error("Rails: Rerun Failed RSpec", err)
     return
@@ -715,7 +723,7 @@ local function action_rspec_failed(ctx, opts)
 end
 
 local function action_related(ctx, opts)
-  local root, _, err = project.current_rails_root()
+  local root, _, err = project.current_rails_root(ctx)
   if not root then
     notify_error("Rails: Jump to Related", err)
     return
@@ -860,7 +868,7 @@ local function action_related(ctx, opts)
 end
 
 local function action_migrations(ctx, opts)
-  local root, _, err = project.current_rails_root()
+  local root, _, err = project.current_rails_root(ctx)
   if not root then
     notify_error("Rails: Migrations", err)
     return
@@ -982,7 +990,7 @@ local function action_migrations(ctx, opts)
 end
 
 local function action_gem_source(ctx, opts)
-  local root, _, err = project.current_rails_root()
+  local root, _, err = project.current_rails_root(ctx)
   if not root then
     notify_error("Rails: Open Gem Source", err)
     return
@@ -1074,7 +1082,7 @@ local function action_gem_source(ctx, opts)
 end
 
 local function action_run_anything(ctx, opts)
-  local root, _, err = project.current_rails_root()
+  local root, _, err = project.current_rails_root(ctx)
   if not root then
     notify_error("Rails: Run Anything", err)
     return
@@ -1105,9 +1113,9 @@ local function action_run_anything(ctx, opts)
     return
   end
 
-  local cmd, label, keep_open = nil, picked, true
+  local cmd, label, keep_open, reuse_label = nil, picked, true, false
   if picked == "console" then
-    cmd, label, keep_open = rails_bin .. " console", "rails c", false
+    cmd, label, keep_open, reuse_label = rails_bin .. " console", "rails c", false, true
   elseif picked == "routes_grep" then
     local q = rex.ui.input({
       title = "Rails Routes Filter (-g)",
@@ -1148,7 +1156,7 @@ local function action_run_anything(ctx, opts)
     cmd = rubocop_cmd .. " " .. table.concat(quoted, " ")
     label = "rubocop (" .. tostring(#rb_files) .. ")"
   elseif picked == "bin_dev" then
-    cmd, label, keep_open = "bin/dev", "bin/dev", false
+    cmd, label, keep_open, reuse_label = "bin/dev", "bin/dev", false, true
   end
 
   if cmd then
@@ -1156,12 +1164,13 @@ local function action_run_anything(ctx, opts)
       cmd = cmd,
       label = label,
       keep_open = keep_open,
+      reuse_label = reuse_label,
     })
   end
 end
 
 ---Register rex-rails Command Palette actions (and optional keybindings) in Rex's `init.lua`.
----@param opts? { editor?: string, shell?: string, shell_args?: string[], rspec_cmd?: string, rubocop_cmd?: string, split_direction?: string, keybindings?: table<string, string> }
+---@param opts? { editor?: string, frex_viewer?: boolean, shell?: string, shell_args?: string[], rspec_cmd?: string, rubocop_cmd?: string, split_direction?: string, keybindings?: table<string, string> }
 function M.setup(opts, _ctx)
   opts = opts or {}
 

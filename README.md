@@ -179,6 +179,10 @@ require("rex-rails").setup({
   -- Split orientation for RSpec, editors, and Run Anything panes: "horizontal" or "vertical".
   split_direction = "horizontal",
 
+  -- When a frex Viewer pane ("Viewer") is already open in the same Rex tab, open regular files
+  -- in it instead of spawning another editor split (falls back automatically when absent).
+  frex_viewer = true,
+
   -- Optional keybindings map: { [action_name] = "<rex key sequence>" }
   keybindings = {},
 })

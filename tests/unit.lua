@@ -299,5 +299,211 @@ for _, name in ipairs({
 end
 assert(bindings["ctrl+b>r>s"] == "rails_schema")
 
+-- 10. project.current_rails_root(ctx): ancestors cwd & sibling terminal fallback in same window
+do
+  -- 10a. ancestors[1].cwd fallback when foreground/child are absent
+  rex = {
+    block = {
+      call = function(_, method, _)
+        if method == "process" then
+          return { ancestors = { { cwd = tmp_base .. "/app/models" } } }, nil
+        end
+        return nil, "no pwd"
+      end,
+    },
+  }
+  local root_anc, cwd_anc, err_anc = project.current_rails_root({ block_id = "b1" })
+  assert(root_anc == tmp_base and cwd_anc == tmp_base .. "/app/models" and err_anc == nil, tostring(err_anc))
+
+  -- 10b. sibling terminal fallback when focused pane is outside Rails (e.g. frex Files / gem dir)
+  local proc_by_block = {
+    focused = { foreground = { cwd = "/tmp" } },
+    other_win = { foreground = { cwd = tmp_base } },
+    sibling_rails = { foreground = { cwd = tmp_base .. "/spec" } },
+  }
+  rex = {
+    block = {
+      call = function(_, method, args)
+        if method == "process" then
+          local key = (args and args.block_id) or "focused"
+          return proc_by_block[key], nil
+        end
+        return nil, nil
+      end,
+    },
+    session = {
+      list_blocks = function()
+        return {
+          blocks = {
+            { block_id = "focused", window_id = "w1", placement = "placed", creator_name = "com.superlogical.terminal", label = "Files" },
+            { block_id = "other_win", window_id = "w2", placement = "placed", creator_name = "com.superlogical.terminal", label = "shell" },
+            { block_id = "sibling_rails", window_id = "w1", placement = "placed", creator_name = "com.superlogical.terminal", label = "shell" },
+          },
+        }
+      end,
+    },
+  }
+  local root_sib, cwd_sib, err_sib = project.current_rails_root({ block_id = "focused" })
+  assert(root_sib == tmp_base and cwd_sib == tmp_base .. "/spec" and err_sib == nil, tostring(err_sib))
+
+  -- 10c. does not leak across windows when no Rails terminal exists in w1
+  proc_by_block.sibling_rails = { foreground = { cwd = "/var" } }
+  local root_none, _, err_none = project.current_rails_root({ block_id = "focused" })
+  assert(root_none == nil and err_none and err_none:find("Not inside a Rails project", 1, true))
+end
+
+-- 11. runner.open_split: reuse_label (rails c / bin/dev) & replace_label_prefix (rspec)
+do
+  local calls = {}
+  local blocks = {
+    { block_id = "b_main", window_id = "w1", placement = "placed", label = "shell" },
+    { block_id = "b_console", window_id = "w1", placement = "placed", label = "rails c" },
+    { block_id = "b_other_dev", window_id = "w2", placement = "placed", label = "bin/dev" },
+    { block_id = "b_rspec_old", window_id = "w1", placement = "placed", label = "rspec: order_spec.rb" },
+  }
+  local split_ok = true
+  rex = {
+    layout = { block = function(spec) return spec end },
+    call = function(method, args)
+      calls[#calls + 1] = { fn = "call", method = method, args = args }
+      return {}, nil
+    end,
+    session = {
+      list_blocks = function() return { blocks = blocks } end,
+      focus_block = function(args)
+        calls[#calls + 1] = { fn = "focus_block", args = args }
+        return { focused = args.block_id }, nil
+      end,
+      new_split = function(args)
+        calls[#calls + 1] = { fn = "new_split", args = args }
+        if not split_ok then
+          return nil, "split failed"
+        end
+        return { block_id = "b_new" }, nil
+      end,
+    },
+  }
+
+  -- 11a. reuse_label focuses existing "rails c" in w1 without creating a split
+  runner.open_split({ block_id = "b_main", session_id = "s1" }, {
+    cwd = tmp_base,
+    cmd = "bin/rails console",
+    label = "rails c",
+    reuse_label = true,
+  })
+  assert(#calls == 1 and calls[1].fn == "focus_block" and calls[1].args.block_id == "b_console")
+
+  -- 11b. reuse_label ignores "bin/dev" in another window (w2) and creates a new split in w1
+  calls = {}
+  runner.open_split({ block_id = "b_main", session_id = "s1" }, {
+    cwd = tmp_base,
+    cmd = "bin/dev",
+    label = "bin/dev",
+    reuse_label = true,
+  })
+  assert(#calls == 1 and calls[1].fn == "new_split" and calls[1].args.anchor_id == "b_main")
+
+  -- 11c. replace_label_prefix anchors to old rspec pane and closes it after new_split succeeds
+  calls = {}
+  runner.open_split({ block_id = "b_main", session_id = "s1" }, {
+    cwd = tmp_base,
+    cmd = "bundle exec rspec spec/models/user_spec.rb",
+    label = "rspec: user_spec.rb",
+    keep_open = true,
+    replace_label_prefix = "rspec",
+  })
+  assert(#calls == 2)
+  assert(calls[1].fn == "new_split" and calls[1].args.anchor_id == "b_rspec_old")
+  assert(calls[2].fn == "call" and calls[2].method == "block.close" and calls[2].args.block_id == "b_rspec_old" and calls[2].args.session_id == "s1")
+
+  -- 11d. if new_split fails, old rspec pane is NOT closed
+  calls = {}
+  split_ok = false
+  local fail_res, fail_err = runner.open_split({ block_id = "b_main", session_id = "s1" }, {
+    cwd = tmp_base,
+    cmd = "bundle exec rspec",
+    label = "rspec (1)",
+    replace_label_prefix = "rspec",
+  })
+  assert(fail_res == nil and fail_err == "split failed")
+  assert(#calls == 1 and calls[1].fn == "new_split")
+end
+
+-- 12. runner.open_file: frex Viewer integration and fallbacks
+do
+  local exec_calls, split_calls, focus_calls = {}, {}, {}
+  local exec_ok = true
+  rex = {
+    layout = { block = function(spec) return spec end },
+    -- Mirror real Rex runtime where `rex.exec` is a callable table (`__call` metamethod).
+    exec = setmetatable({}, {
+      __call = function(_, argv, opts)
+        exec_calls[#exec_calls + 1] = { argv = argv, opts = opts }
+        return { ok = exec_ok, stdout = "", stderr = "" }, nil
+      end,
+    }),
+    session = {
+      list_blocks = function()
+        return {
+          blocks = {
+            { block_id = "b_main", window_id = "w1", placement = "placed", label = "shell" },
+            { block_id = "b_viewer", window_id = "w1", placement = "placed", label = "Viewer" },
+          },
+        }
+      end,
+      focus_block = function(args)
+        focus_calls[#focus_calls + 1] = args.block_id
+        return { focused = args.block_id }, nil
+      end,
+      new_split = function(args)
+        split_calls[#split_calls + 1] = args
+        return { block_id = "b_split" }, nil
+      end,
+    },
+  }
+
+  -- 12a. opens regular file in frex Viewer when present in the same tab
+  local res_v = runner.open_file({ block_id = "b_main" }, {
+    cwd = tmp_base,
+    file = tmp_base .. "/app/models/order.rb",
+    line = 12,
+    editor = "nvim",
+  })
+  assert(res_v and res_v.frex_viewer == true and res_v.block_id == "b_viewer")
+  assert(#exec_calls == 1 and exec_calls[1].argv[1] == "python3" and exec_calls[1].argv[4] == "b_viewer" and exec_calls[1].argv[7] == "12")
+  assert(#focus_calls == 1 and focus_calls[1] == "b_viewer")
+  assert(#split_calls == 0)
+
+  -- 12b. mode = "leaf" bypasses frex Viewer and opens a leaf split
+  exec_calls, split_calls, focus_calls = {}, {}, {}
+  runner.open_file({ block_id = "b_main" }, {
+    cwd = tmp_base,
+    file = tmp_base .. "/db/schema.rb",
+    mode = "leaf",
+    editor = "nvim",
+  })
+  assert(#exec_calls == 0 and #split_calls == 1)
+
+  -- 12c. frex_viewer = false disables Viewer integration
+  exec_calls, split_calls, focus_calls = {}, {}, {}
+  runner.open_file({ block_id = "b_main" }, {
+    cwd = tmp_base,
+    file = tmp_base .. "/app/models/order.rb",
+    editor = "nvim",
+    frex_viewer = false,
+  })
+  assert(#exec_calls == 0 and #split_calls == 1)
+
+  -- 12d. when Viewer delivery fails (e.g. dead socket or directory), falls back to editor split
+  exec_calls, split_calls, focus_calls = {}, {}, {}
+  exec_ok = false
+  runner.open_file({ block_id = "b_main" }, {
+    cwd = tmp_base,
+    file = tmp_base .. "/app/models/order.rb",
+    editor = "nvim",
+  })
+  assert(#exec_calls == 1 and #focus_calls == 0 and #split_calls == 1)
+end
+
 ok_exec("rm -rf " .. tmp_base)
 print("ALL REX-RAILS LUA 5.1 UNIT TESTS PASSED.")

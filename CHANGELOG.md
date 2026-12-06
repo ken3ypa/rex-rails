@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-06
+
 ### Added
+- Fallback Rails root resolution across `proc.ancestors` and sibling terminal panes in the same Rex tab (works even when focused on a gem pane, `leaf`, or `frex`).
+- Automatic pane reuse for `rails c` / `bin/dev` (focuses existing pane in the same tab), RSpec pane replacement (replaces previous `rspec` pane in-place instead of spawning extra splits), and optional `frex` `Viewer` integration (`frex_viewer = true` by default).
 - Workflow demo GIF (`assets/demo.gif`) in README.
 - Bundled agent skill (`skills/rex-rails/SKILL.md`) for automated installation and troubleshooting.
 - Hardened GitHub Actions CI (`actionlint`, `zizmor`, SHA-pinned actions), tag-driven `release.yml`, Dependabot, and Issue/PR templates.

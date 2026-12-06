@@ -3,6 +3,7 @@
 ---@class RexGlobal
 ---@field action fun(spec: table)
 ---@field bind fun(key: string, action: string|function, args?: table)
+---@field call fun(method: string, args?: table): table?, string?
 ---@field exec fun(argv: string[], opts?: table): table?, string?
 ---@field block { call: fun(creator: string, method: string, args?: table): table?, string? }
 ---@field session table<string, fun(args?: table): table?, string?>

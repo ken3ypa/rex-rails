@@ -110,41 +110,103 @@ function M.find_rails_root(start_dir)
   return nil
 end
 
+local function block_cwd(block_id)
+  local call_args = block_id and { block_id = block_id } or {}
+  local proc, _ = rex.block.call(TERMINAL, "process", call_args)
+  if type(proc) == "table" then
+    if type(proc.foreground) == "table" and type(proc.foreground.cwd) == "string" and proc.foreground.cwd ~= "" then
+      return proc.foreground.cwd, nil
+    end
+    if type(proc.child) == "table" and type(proc.child.cwd) == "string" and proc.child.cwd ~= "" then
+      return proc.child.cwd, nil
+    end
+    if type(proc.ancestors) == "table" then
+      for i = 1, #proc.ancestors do
+        local anc = proc.ancestors[i]
+        if type(anc) == "table" and type(anc.cwd) == "string" and anc.cwd ~= "" then
+          return anc.cwd, nil
+        end
+      end
+    end
+  end
+
+  local res, err = rex.block.call(TERMINAL, "pwd", call_args)
+  if res then
+    local raw = type(res) == "table" and (res.pwd or res.path) or res
+    return M.normalize_pwd(raw), nil
+  end
+  return nil, err
+end
+
+local function sibling_rails_root(ctx)
+  if type(ctx) ~= "table" or not ctx.block_id then
+    return nil, nil
+  end
+  if type(rex) ~= "table" or type(rex.session) ~= "table" or rex.session.list_blocks == nil then
+    return nil, nil
+  end
+  local res = rex.session.list_blocks({})
+  local blocks = type(res) == "table" and res.blocks or nil
+  if type(blocks) ~= "table" then
+    return nil, nil
+  end
+
+  local window_id = nil
+  for i = 1, #blocks do
+    if blocks[i].block_id == ctx.block_id then
+      window_id = blocks[i].window_id
+      break
+    end
+  end
+  if not window_id then
+    return nil, nil
+  end
+
+  for i = 1, #blocks do
+    local b = blocks[i]
+    if b.window_id == window_id
+      and b.block_id ~= ctx.block_id
+      and (b.placement == nil or b.placement == "placed")
+      and b.creator_name == TERMINAL
+    then
+      local other_cwd = block_cwd(b.block_id)
+      local other_root = other_cwd and M.find_rails_root(other_cwd) or nil
+      if other_root then
+        return other_root, other_cwd
+      end
+    end
+  end
+  return nil, nil
+end
+
 ---Resolve the current pane's working directory and enclosing Rails project root.
----Uses `process` (OS-level foreground/child cwd) first, falling back to OSC 7 `pwd`.
+---Uses `process` (OS-level foreground/child/ancestor cwd) first, falling back to OSC 7 `pwd`,
+---and finally to sibling terminal panes in the same Rex window/tab.
+---@param ctx? table
 ---@return string? rails_root
 ---@return string? cwd
 ---@return string? err
-function M.current_rails_root()
-  local cwd = nil
-
-  local proc, _ = rex.block.call(TERMINAL, "process", {})
-  if type(proc) == "table" then
-    if type(proc.foreground) == "table" and type(proc.foreground.cwd) == "string" and proc.foreground.cwd ~= "" then
-      cwd = proc.foreground.cwd
-    elseif type(proc.child) == "table" and type(proc.child.cwd) == "string" and proc.child.cwd ~= "" then
-      cwd = proc.child.cwd
+function M.current_rails_root(ctx)
+  local cwd, err = block_cwd(nil)
+  if cwd then
+    local root = M.find_rails_root(cwd)
+    if root then
+      return root, cwd, nil
     end
   end
 
-  if not cwd then
-    local res, err = rex.block.call(TERMINAL, "pwd", {})
-    if res then
-      local raw = type(res) == "table" and (res.pwd or res.path) or res
-      cwd = M.normalize_pwd(raw)
-    elseif err then
-      return nil, nil, "Could not read pane working directory: " .. tostring(err)
-    end
+  local sibling_root, sibling_cwd = sibling_rails_root(ctx)
+  if sibling_root then
+    return sibling_root, sibling_cwd, nil
   end
 
-  if not cwd then
-    return nil, nil, "Pane has no reported working directory."
-  end
-  local root = M.find_rails_root(cwd)
-  if not root then
+  if cwd then
     return nil, cwd, "Not inside a Rails project (no Gemfile + config/application.rb above " .. cwd .. ")."
   end
-  return root, cwd, nil
+  if err then
+    return nil, nil, "Could not read pane working directory: " .. tostring(err)
+  end
+  return nil, nil, "Pane has no reported working directory."
 end
 
 ---Return ordered candidate singular forms for a snake_case Rails identifier.
