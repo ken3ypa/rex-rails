@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+
+### Changed
+- Improved picker scannability across Schema Inspector, Migrations, and Routes: kept only primary jump actions at the top so columns, migrations, and routes appear immediately, moved utility/export actions (`Reload`, `Refresh`, `Copy Markdown`, `db:migrate:status`, `Back`) to the bottom (still instantly filterable by typing), and unified relation labels with `→` (parent) and `←` (child) arrows.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

@@ -72,26 +72,6 @@ function M.inspect_table(ctx, root, start_tbl, tables, by_name, opts, allow_back
     local items = {}
     local editor_label = common.get_editor_label(opts)
 
-    if #history > 0 then
-      local prev = history[#history]
-      items[#items + 1] = {
-        id = "__back_prev__",
-        title = "← Back to `" .. prev.name .. "`",
-        subtitle = "Return to previous table",
-        icon = "database",
-        detail = "back",
-      }
-    end
-    if allow_back_to_list then
-      items[#items + 1] = {
-        id = "__back_list__",
-        title = "← Back to all tables",
-        subtitle = string.format("Browse all %d tables", #tables),
-        icon = "database",
-        detail = "list",
-      }
-    end
-
     local model_info = model.inspect_for_table(root, current.name)
     local models = model_info.files
     for i = 1, #models do
@@ -109,50 +89,10 @@ function M.inspect_table(ctx, root, start_tbl, tables, by_name, opts, allow_back
     items[#items + 1] = {
       id = "open_schema",
       title = string.format("Open %s:%d (%s)", rel_source, current.line or 1, editor_label),
-      subtitle = "Jump directly to the table definition",
+      subtitle = "Jump directly to table definition",
       icon = "document",
-      detail = "editor",
+      detail = "schema",
     }
-    items[#items + 1] = {
-      id = "open_schema_leaf",
-      title = string.format("Preview %s in leaf", rel_source),
-      subtitle = "Open schema file read-only in a leaf pane",
-      icon = "document",
-      detail = "leaf",
-    }
-    items[#items + 1] = {
-      id = "table_migrations",
-      title = "Related migrations (db/migrate)",
-      subtitle = "Search migrations mentioning `" .. current.name .. "`",
-      icon = "clock",
-      detail = "migrate",
-    }
-    items[#items + 1] = {
-      id = "copy_md",
-      title = "Copy Markdown table summary (for AI agent / notes)",
-      subtitle = string.format("%d cols · %d idx · %d FKs · %d refs",
-        #current.columns, #current.indexes, #current.foreign_keys, #(current.referenced_by or {})),
-      icon = "database",
-      detail = "copy",
-    }
-    local has_rel_targets = #current.foreign_keys > 0
-    if not has_rel_targets and model_info.associations then
-      for i = 1, #model_info.associations do
-        if resolve_assoc_target(model_info.associations[i], by_name) then
-          has_rel_targets = true
-          break
-        end
-      end
-    end
-    if has_rel_targets then
-      items[#items + 1] = {
-        id = "copy_md_rels",
-        title = "Copy Markdown (+ related tables)",
-        subtitle = "Include FK and model association target tables for AI agent context",
-        icon = "database",
-        detail = "copy+",
-      }
-    end
 
     for i = 1, #current.columns do
       local c = current.columns[i]
@@ -198,10 +138,10 @@ function M.inspect_table(ctx, root, start_tbl, tables, by_name, opts, allow_back
       local target_exists = by_name[fk.to_table] ~= nil
       items[#items + 1] = {
         id = "fk:" .. fk.to_table,
-        title = "FK " .. (fk.column or "?") .. " -> " .. fk.to_table,
-        subtitle = target_exists and ("Jump to table `" .. fk.to_table .. "`") or ("References `" .. fk.to_table .. "`"),
+        title = "→ " .. fk.to_table,
+        subtitle = "FK " .. (fk.column or "?") .. (target_exists and " · jump to parent" or ""),
         icon = "link",
-        detail = target_exists and "jump" or "FK",
+        detail = "FK",
       }
     end
 
@@ -211,8 +151,8 @@ function M.inspect_table(ctx, root, start_tbl, tables, by_name, opts, allow_back
       local src_exists = by_name[ref.from_table] ~= nil
       items[#items + 1] = {
         id = "ref:" .. ref.from_table,
-        title = "Referenced by " .. ref.from_table .. "." .. (ref.column or "?"),
-        subtitle = src_exists and ("Jump to table `" .. ref.from_table .. "`") or ref.from_table,
+        title = "← " .. ref.from_table,
+        subtitle = "referenced via " .. (ref.column or "?") .. (src_exists and " · jump to child" or ""),
         icon = "link",
         detail = "ref",
       }
@@ -234,18 +174,79 @@ function M.inspect_table(ctx, root, start_tbl, tables, by_name, opts, allow_back
       if a.class_name then
         extra[#extra + 1] = "class_name=" .. a.class_name
       end
-      local sub
-      if target then
-        sub = "Jump to table `" .. target .. "`" .. (#extra > 0 and (" (" .. table.concat(extra, ", ") .. ")") or "")
-      else
-        sub = (#extra > 0 and (table.concat(extra, ", ") .. " · ") or "") .. "Open model definition"
+      local arrow = (a.kind == "belongs_to") and "→ " or "← "
+      local label_target = target or (":" .. a.name)
+      local sub_parts = { a.kind .. " :" .. a.name }
+      if #extra > 0 then
+        sub_parts[#sub_parts + 1] = table.concat(extra, ", ")
       end
+      sub_parts[#sub_parts + 1] = target and ("jump to `" .. target .. "`") or "open model"
       items[#items + 1] = {
         id = id,
-        title = "Model " .. a.kind .. " :" .. a.name .. (target and (" -> " .. target) or ""),
-        subtitle = sub,
+        title = arrow .. label_target,
+        subtitle = table.concat(sub_parts, " · "),
         icon = target and "link" or "code",
-        detail = target and "assoc" or "model",
+        detail = a.kind == "belongs_to" and "belongs_to" or a.kind,
+      }
+    end
+
+    items[#items + 1] = {
+      id = "copy_md",
+      title = "Copy Markdown table summary",
+      subtitle = string.format("%d cols · %d idx · %d FKs · %d refs",
+        #current.columns, #current.indexes, #current.foreign_keys, #(current.referenced_by or {})),
+      icon = "document",
+      detail = "copy",
+    }
+    local has_rel_targets = #current.foreign_keys > 0
+    if not has_rel_targets and model_info.associations then
+      for i = 1, #model_info.associations do
+        if resolve_assoc_target(model_info.associations[i], by_name) then
+          has_rel_targets = true
+          break
+        end
+      end
+    end
+    if has_rel_targets then
+      items[#items + 1] = {
+        id = "copy_md_rels",
+        title = "Copy Markdown (+ related tables)",
+        subtitle = "Include FK and model association target tables for AI agent context",
+        icon = "document",
+        detail = "copy+",
+      }
+    end
+    items[#items + 1] = {
+      id = "table_migrations",
+      title = "Related migrations (db/migrate)",
+      subtitle = "Search migrations mentioning `" .. current.name .. "`",
+      icon = "clock",
+      detail = "migrate",
+    }
+    items[#items + 1] = {
+      id = "open_schema_leaf",
+      title = string.format("Preview %s in leaf", rel_source),
+      subtitle = "Open schema file read-only in a leaf pane",
+      icon = "document",
+      detail = "leaf",
+    }
+    if #history > 0 then
+      local prev = history[#history]
+      items[#items + 1] = {
+        id = "__back_prev__",
+        title = "← Back to `" .. prev.name .. "`",
+        subtitle = "Or press Escape to go back",
+        icon = "database",
+        detail = "Esc",
+      }
+    end
+    if allow_back_to_list then
+      items[#items + 1] = {
+        id = "__back_list__",
+        title = "← Back to all tables",
+        subtitle = string.format("Browse all %d tables (Esc)", #tables),
+        icon = "database",
+        detail = "list",
       }
     end
 
@@ -378,13 +379,6 @@ function M.action_schema(ctx, opts)
         detail = "multi-db",
       }
     end
-    items[#items + 1] = {
-      id = "__reload_schema__",
-      title = "Reload schema (clear cache)",
-      subtitle = "Re-parse " .. (source_path:sub(#root + 2)),
-      icon = "gear",
-      detail = "reload",
-    }
 
     for i = 1, #tables do
       local t = tables[i]
@@ -403,6 +397,14 @@ function M.action_schema(ctx, opts)
         detail = "L" .. tostring(t.line),
       }
     end
+
+    items[#items + 1] = {
+      id = "__reload_schema__",
+      title = "Reload schema (clear cache)",
+      subtitle = "Re-parse " .. (source_path:sub(#root + 2)),
+      icon = "gear",
+      detail = "reload",
+    }
 
     local source_base = source_path:match("([^/]+)$") or source_path
     local picked = common.pick({

@@ -32,15 +32,7 @@ function M.action_routes(ctx, opts)
       return
     end
 
-    local items = {
-      {
-        id = "__refresh__",
-        title = "Refresh routes (re-run rails routes)",
-        subtitle = was_cached and "Loaded from config/routes* fingerprint cache" or "Freshly loaded",
-        icon = "gear",
-        detail = "refresh",
-      },
-    }
+    local items = {}
     local by_id = {}
     for i = 1, #list do
       local r = list[i]
@@ -62,6 +54,13 @@ function M.action_routes(ctx, opts)
         detail = r.prefix ~= "" and r.prefix or r.verb,
       }
     end
+    items[#items + 1] = {
+      id = "__refresh__",
+      title = "Refresh routes (re-run rails routes)",
+      subtitle = was_cached and "Loaded from config/routes* fingerprint cache" or "Freshly loaded",
+      icon = "gear",
+      detail = "refresh",
+    }
 
     local picked = common.pick({
       title = string.format("Rails Routes: %d%s%s", #list, was_cached and " (cached)" or "", common.root_suffix(root, from_sibling)),

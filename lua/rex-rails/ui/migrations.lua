@@ -57,20 +57,6 @@ function M.action_migrations(ctx, opts)
       detail = "branch",
     }
   end
-  items[#items + 1] = {
-    id = "__migrate_status__",
-    title = "Run db:migrate:status (exact DB check)",
-    subtitle = rails_bin .. " db:migrate:status",
-    icon = "database",
-    detail = "status",
-  }
-  items[#items + 1] = {
-    id = "__test_prepare__",
-    title = "Run db:test:prepare",
-    subtitle = rails_bin .. " db:test:prepare",
-    icon = "database",
-    detail = "test db",
-  }
 
   local by_ver = {}
   for i = 1, #list do
@@ -93,6 +79,21 @@ function M.action_migrations(ctx, opts)
       detail = detail,
     }
   end
+
+  items[#items + 1] = {
+    id = "__migrate_status__",
+    title = "Run db:migrate:status (exact DB check)",
+    subtitle = rails_bin .. " db:migrate:status",
+    icon = "database",
+    detail = "status",
+  }
+  items[#items + 1] = {
+    id = "__test_prepare__",
+    title = "Run db:test:prepare",
+    subtitle = rails_bin .. " db:test:prepare",
+    icon = "database",
+    detail = "test db",
+  }
 
   local status_label
   if pending_count > 0 then
