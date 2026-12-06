@@ -1,6 +1,6 @@
 ---
 name: rex-rails
-description: Install, configure, customize, or troubleshoot the rex-rails plugin (RubyMine-inspired Rails workbench) in Rex (`~/.config/rex/init.lua`). Use when setting up rex-rails with Amber, lazy.rex, or manual installation, configuring keybindings/editor/shell_args for rbenv/mise/asdf, or diagnosing why rex-rails actions cannot find a Rails root or Ruby shims.
+description: Install, configure, customize, or troubleshoot the rex-rails plugin in Rex (`~/.config/rex/init.lua`). Use when setting up rex-rails with Amber, lazy.rex, or manual installation, configuring keybindings/editor/shell_args for rbenv/mise/asdf, or diagnosing why rex-rails actions cannot find a Rails root or Ruby shims.
 ---
 
 # rex-rails Setup & Troubleshooting Skill
