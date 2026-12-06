@@ -11,6 +11,10 @@
 [![License: MIT](https://img.shields.io/github/license/ken3ypa/rex-rails?style=for-the-badge)](LICENSE)
 
 <p>
+  <strong>English</strong> | <a href="README.ja.md">日本語</a>
+</p>
+
+<p>
   <a href="#why-rex-rails">Why</a> ·
   <a href="#workflow-at-a-glance">Workflow</a> ·
   <a href="#install">Install</a> ·
